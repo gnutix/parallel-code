@@ -65,6 +65,8 @@ export interface CoverageFileSummary {
 }
 
 export interface CoverageSummary {
+  /** Identifies a parsed report, including its checkout-relative source paths, for polling. */
+  revision?: string;
   format: 'istanbul-summary' | 'lcov';
   generatedAt: string;
   reportPath: string;
@@ -267,6 +269,7 @@ export interface PrChecksUpdatePayload {
   checks: PrCheckRun[];
   /** PR head commit the checks belong to. Absent before the first fetch. */
   headSha?: string;
+  headRefName?: string;
   checkedAt: string;
   /** True when the main process has stopped watching this task (PR merged or
    *  closed). The renderer should drop its bookkeeping so a later restart of

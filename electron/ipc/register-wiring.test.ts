@@ -16,10 +16,11 @@ import { registerAllHandlers } from './register.js';
 
 type Handler = (event: unknown, args: Record<string, unknown>) => unknown;
 
-const { handlers, duplicates, onPtyEvent } = vi.hoisted(() => ({
+const { handlers, duplicates, onPtyEvent, showOpenDialog } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, args: Record<string, unknown>) => unknown>(),
   duplicates: [] as string[],
   onPtyEvent: vi.fn((_event: string, _listener: (agentId: string) => void) => () => {}),
+  showOpenDialog: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -33,7 +34,7 @@ vi.mock('electron', () => ({
     },
   },
   app: { getPath: () => os.tmpdir(), isPackaged: false },
-  dialog: {},
+  dialog: { showOpenDialog },
   shell: {},
   clipboard: {},
   BrowserWindow: {},
@@ -105,6 +106,8 @@ const NOT_HANDLED_HERE: readonly string[] = [
   IPC.Remote_GetMergeReadinessRequest,
   IPC.Remote_GetFixCiPromptRequest,
   IPC.Remote_SendFixCiPromptRequest,
+  IPC.Remote_GetCloudHandoffRequest,
+  IPC.Remote_StartCloudHandoffRequest,
   IPC.Remote_MergeTaskRequest,
   IPC.Remote_SetNotesRequest,
   IPC.SuperProductivityOpenTaskRequested,
@@ -206,6 +209,49 @@ describe('registerAllHandlers wiring', () => {
       ]),
     );
     expect(onPtyEvent.mock.calls.map(([event]) => event)).toEqual(['exit']);
+  });
+});
+
+it('only sends coverage data when the renderer needs a new snapshot', async () => {
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-poll-'));
+  try {
+    const reportPath = 'lcov.info';
+    const file = path.join(repoRoot, reportPath);
+    fs.writeFileSync(file, 'SF:a.ts\nDA:1,1');
+    register();
+    const handler = handlers.get(IPC.GetCoverageSummary);
+    const poll = (knownRevision?: string) =>
+      handler?.(undefined, { repoRoot, reportPath, knownRevision });
+    const first = (await poll()) as { revision: string };
+    expect(first.revision).toEqual(expect.any(String));
+    expect(await poll(first.revision)).toBe('unchanged');
+
+    fs.writeFileSync(file, 'SF:a.ts\nDA:1,0\nDA:2,0');
+    expect(await poll(first.revision)).toMatchObject({
+      revision: expect.not.stringMatching(first.revision),
+      totals: { lines: { covered: 0, total: 2 } },
+    });
+    fs.unlinkSync(file);
+    expect(await poll(first.revision)).toBeNull();
+  } finally {
+    fs.rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+describe('DialogOpen', () => {
+  it('reopens in the folder last picked from, ignoring cancels', async () => {
+    register();
+    const open = handlers.get(IPC.DialogOpen);
+    const defaultPaths = () => showOpenDialog.mock.calls.map(([, opts]) => opts.defaultPath);
+
+    showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/home/u/code/app'] });
+    expect(await open?.(undefined, { directory: true })).toBe('/home/u/code/app');
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await open?.(undefined, { directory: true })).toBeNull();
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    await open?.(undefined, {});
+
+    expect(defaultPaths()).toEqual([undefined, '/home/u/code', '/home/u/code']);
   });
 });
 

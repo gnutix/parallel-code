@@ -1,19 +1,9 @@
-import {
-  ipcMain,
-  dialog,
-  shell,
-  app,
-  clipboard,
-  nativeImage,
-  BrowserWindow,
-  Notification,
-} from 'electron';
+import { ipcMain, dialog, shell, app, BrowserWindow, Notification } from 'electron';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { IPC } from './channels.js';
-import { resolveClipboardPaste } from './clipboard-paste.js';
 import { getAgentActivitySnapshot } from '../agent-hooks/observations.js';
 import {
   startAgentChat,
@@ -32,6 +22,7 @@ import {
   handoffCodexTerminal,
   handoffClaudeTerminal,
 } from './pty.js';
+import { resolveClipboardPaste } from './clipboard-paste.js';
 import { loadEnvFile } from './env-file.js';
 import { registerAttentionHandlers } from './register-attention.js';
 import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
@@ -49,6 +40,7 @@ import {
   killAgent,
   countRunningAgents,
   listRunningAgentIds,
+  listBusyShellIds,
   killAllAgents,
   getAgentMeta,
   notifyAgentListChanged,
@@ -114,6 +106,7 @@ import type {
   RemoteBoardLane,
   RemoteCiStatus,
   RemoteCloseResult,
+  RemoteCloudHandoff,
   RemoteMergeReadiness,
   RemoteTaskContext,
   RemoteTaskDiff,
@@ -148,6 +141,7 @@ import {
   getCurrentBranch,
   getChangedFilesFromBranch,
   getAllFileDiffsFromBranch,
+  readDiffSource,
   getFileDiffFromBranch,
   getWorktreeStatus,
   listImportableWorktrees,
@@ -981,7 +975,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       assertString(args.taskId, 'taskId');
       if (mcp.coordinator()?.isAutomationWriteInFlight(args.taskId)) return false;
     }
-    return writeToAgent(args.agentId, args.data);
+    return writeToAgent(args.agentId, args.data, args.stopOnQuestion === true);
   });
   registerAttentionHandlers(
     win,
@@ -1007,6 +1001,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return killAgent(args.agentId);
   });
   ipcMain.handle(IPC.CountRunningAgents, () => countRunningAgents());
+  ipcMain.handle(IPC.ListBusyShellIds, () => listBusyShellIds());
   ipcMain.handle(IPC.ListRunningAgentIds, () => listRunningAgentIds());
   ipcMain.handle(IPC.KillAllAgents, () => {
     pendingSpawns.clear();
@@ -1157,6 +1152,11 @@ export function registerAllHandlers(win: BrowserWindow): void {
     const branchName = branchNameArg(args);
     return getAllFileDiffsFromBranch(projectRoot, branchName, optionalBaseBranch(args));
   });
+  ipcMain.handle(IPC.ReadDiffSource, (_e, args) => {
+    const worktreePath = worktreePathArg(args);
+    assertString(args.filePath, 'filePath');
+    return readDiffSource(worktreePath, args.filePath);
+  });
   ipcMain.handle(IPC.GetFileDiff, (_e, args) => {
     const worktreePath = worktreePathArg(args);
     validateRelativePath(args.filePath, 'filePath');
@@ -1292,12 +1292,14 @@ export function registerAllHandlers(win: BrowserWindow): void {
   ipcMain.handle(IPC.GetNestedRepos, (_e, args) => {
     return findNestedRepos(worktreePathArg(args));
   });
-  ipcMain.handle(IPC.GetCoverageSummary, (_e, args) => {
+  ipcMain.handle(IPC.GetCoverageSummary, async (_e, args) => {
     validatePath(args.repoRoot, 'repoRoot');
     assertOptionalString(args.reportPath, 'reportPath');
     const reportPath = args.reportPath?.trim() || undefined;
     if (reportPath) validateRelativePath(reportPath, 'reportPath');
-    return readCoverageSummary(args.repoRoot, reportPath);
+    assertOptionalString(args.knownRevision, 'knownRevision');
+    const summary = await readCoverageSummary(args.repoRoot, reportPath);
+    return summary?.revision && summary.revision === args.knownRevision ? 'unchanged' : summary;
   });
   ipcMain.handle(IPC.ListSessions, (_e, args) => {
     validatePath(args.cwd, 'cwd');
@@ -1682,7 +1684,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
     assertString(args.requestId, 'requestId');
     assertString(args.prompt, 'prompt');
     assertString(args.onOutput?.__CHANNEL_ID__, 'channelId');
-    validatePath(args.cwd, 'cwd');
+    // Resource samples are app-wide and need no repository context.
+    const cwd = args.purpose === 'resources' ? path.dirname(process.execPath) : args.cwd;
+    validatePath(cwd, 'cwd');
     const provider = askCodeProvider(args.provider);
     // Only a model the provider offers may become a CLI argument.
     if (args.model !== undefined && !isAskCodeModel(provider, args.model))
@@ -1696,7 +1700,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       requestId: args.requestId,
       channelId: args.onOutput.__CHANNEL_ID__,
       prompt: args.prompt,
-      cwd: args.cwd,
+      cwd,
       provider,
       model: args.model,
       effort: args.effort,
@@ -1794,23 +1798,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
   );
 
   // --- Clipboard ---
-  const clipboardImagePath = path.join(os.tmpdir(), 'parallel-code-clipboard.png');
-
   ipcMain.handle(IPC.ResolveClipboardPaste, async () => {
     try {
-      return await resolveClipboardPaste({
-        clipboard,
-        saveImage: async (bytes, mime) => {
-          let png: Uint8Array = bytes;
-          if (mime !== 'image/png') {
-            const img = nativeImage.createFromBuffer(Buffer.from(bytes));
-            if (img.isEmpty()) return null;
-            png = img.toPNG();
-          }
-          await fs.promises.writeFile(clipboardImagePath, png);
-          return clipboardImagePath;
-        },
-      });
+      return await resolveClipboardPaste();
     } catch (e) {
       console.error('[clipboard] resolveClipboardPaste failed:', e);
       return { kind: 'empty' };
@@ -1960,21 +1950,18 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return result.response;
   });
 
-  /** Folder the last open dialog's pick sat in; where the next one starts. */
-  let lastOpenDialogPath: string | undefined;
+  // Since Electron 43 a dialog without defaultPath always opens in Downloads, so the
+  // OS no longer restores the last-used folder; remember it ourselves.
+  // shortcut: per-session only — persist it if users miss it across restarts.
+  let lastDialogDir: string | undefined;
   ipcMain.handle(IPC.DialogOpen, async (_e, args) => {
     const properties: Array<'openDirectory' | 'openFile' | 'multiSelections'> = [];
     if (args?.directory) properties.push('openDirectory');
     else properties.push('openFile');
     if (args?.multiple) properties.push('multiSelections');
-    // Since Electron 43 a dialog without `defaultPath` opens in Downloads and
-    // the OS no longer restores the last folder, so remember it ourselves.
-    const result = await dialog.showOpenDialog(win, {
-      properties,
-      defaultPath: lastOpenDialogPath ?? os.homedir(),
-    });
+    const result = await dialog.showOpenDialog(win, { properties, defaultPath: lastDialogDir });
     if (result.canceled) return null;
-    if (result.filePaths[0]) lastOpenDialogPath = path.dirname(result.filePaths[0]);
+    if (result.filePaths[0]) lastDialogDir = path.dirname(result.filePaths[0]);
     return args?.multiple ? result.filePaths : (result.filePaths[0] ?? null);
   });
 
@@ -2116,6 +2103,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
       callRenderer<{ ok: boolean }>(IPC.Remote_SendFixCiPromptRequest, { taskId, prompt }).then(
         () => {},
       ),
+    getCloudHandoff: (taskId: string) =>
+      callRenderer<RemoteCloudHandoff>(IPC.Remote_GetCloudHandoffRequest, { taskId }),
+    startCloudHandoff: (req: { taskId: string; prompt: string; push: boolean }) =>
+      callRenderer<{ ok: boolean }>(IPC.Remote_StartCloudHandoffRequest, req).then(() => {}),
     mergeTaskFromMobile: (req: { taskId: string; squash: boolean; cleanup: boolean }) =>
       callRenderer<{ ok: boolean }>(IPC.Remote_MergeTaskRequest, req).then(() => {}),
     getTaskAttention: (taskId: string): RemoteAttentionState => taskAttention.get(taskId) ?? 'idle',

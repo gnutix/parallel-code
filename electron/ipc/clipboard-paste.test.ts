@@ -1,97 +1,104 @@
+import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { describe, expect, it, vi } from 'vitest';
-import { osClipboardType, resolveClipboardPaste } from './clipboard-paste.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Payload = string | Uint8Array<ArrayBuffer>;
+const { read, readText, createFromBuffer } = vi.hoisted(() => ({
+  read: vi.fn(),
+  readText: vi.fn(),
+  createFromBuffer: vi.fn(),
+}));
+vi.mock('electron', () => ({ clipboard: { read, readText }, nativeImage: { createFromBuffer } }));
 
-/** An absolute path on this platform (with a drive letter on Windows, where a
- *  file URL without one does not convert), and its file URL. */
-function file(posixPath: string): { path: string; url: string } {
-  const absolute = path.resolve(posixPath);
-  return { path: absolute, url: pathToFileURL(absolute).href };
-}
+import { resolveClipboardPaste } from './clipboard-paste.js';
 
-/** One clipboard entry exposing each payload under its type, the way
- *  Electron's `clipboard.read()` reports a single OS clipboard. */
-function fakeClipboard(payloads: Record<string, Payload>, text = '') {
-  const entry = {
-    types: Object.keys(payloads),
-    getType: (type: string) => {
-      const payload = payloads[type];
-      if (payload === undefined) return Promise.reject(new Error(`no ${type}`));
-      return Promise.resolve(new Blob([payload]));
-    },
-  };
-  return { read: () => Promise.resolve([entry]), readText: () => Promise.resolve(text) };
-}
+const GNOME = 'electron application/osclipboard;format="x-special/gnome-copied-files"';
 
-function resolve(payloads: Record<string, Payload>, text = '') {
-  const saveImage = vi.fn((_bytes: Uint8Array, _mime: string) =>
-    Promise.resolve<string | null>('/tmp/clip.png'),
-  );
+// Absolute on the host OS: a drive-less file:///home/... URL has no path on Windows.
+const A_PNG = path.resolve('/home/u/a.png');
+const X_Y_TXT = path.resolve('/tmp/x y.txt');
+const fileUrl = (p: string) => pathToFileURL(p).href;
+
+/** One clipboard entry carrying the given MIME type → payload pairs. */
+function item(data: Record<string, BlobPart>) {
   return {
-    saveImage,
-    result: resolveClipboardPaste({ clipboard: fakeClipboard(payloads, text), saveImage }),
+    types: Object.keys(data),
+    getType: async (type: string) => new Blob([data[type]]),
   };
 }
 
 describe('resolveClipboardPaste', () => {
-  it('uses the macOS file URL first', async () => {
-    const picked = file('/Users/me/a b.png');
-    expect(picked.url).toContain('a%20b.png');
-    const { result } = resolve({
-      [osClipboardType('public.file-url')]: `${picked.url}\0`,
-      'text/uri-list': file('/other').url,
+  let writeFile: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    read.mockReset().mockResolvedValue([]);
+    readText.mockReset().mockResolvedValue('');
+    createFromBuffer.mockReset();
+    writeFile = vi.spyOn(fs.promises, 'writeFile').mockReset().mockResolvedValue(undefined);
+  });
+
+  it('prefers the GNOME copied-files payload over text/uri-list', async () => {
+    read.mockResolvedValue([
+      item({
+        [GNOME]: `copy\n${fileUrl(A_PNG)}\n${fileUrl(path.resolve('/home/u/b.png'))}`,
+        'text/uri-list': fileUrl(path.resolve('/home/u/other.png')),
+      }),
+    ]);
+    expect(await resolveClipboardPaste()).toEqual({ kind: 'file', path: A_PNG });
+  });
+
+  it('reads the first file from a CRLF uri-list, skipping comments', async () => {
+    read.mockResolvedValue([item({ 'text/uri-list': `# copied\r\n${fileUrl(X_Y_TXT)}\r\n` })]);
+    expect(await resolveClipboardPaste()).toEqual({ kind: 'file', path: X_Y_TXT });
+  });
+
+  it('saves a clipboard image as PNG and returns its path', async () => {
+    const png = Buffer.from('png-bytes');
+    createFromBuffer.mockReturnValue({ isEmpty: () => false, toPNG: () => png });
+    read.mockResolvedValue([item({ 'image/jpeg': new Uint8Array([1, 2]) })]);
+
+    const result = await resolveClipboardPaste();
+
+    expect(result).toEqual({
+      kind: 'image',
+      path: expect.stringMatching(/parallel-code-clipboard\.png$/),
     });
-    await expect(result).resolves.toEqual({ kind: 'file', path: picked.path });
+    expect(createFromBuffer).toHaveBeenCalledWith(Buffer.from([1, 2]));
+    expect(writeFile).toHaveBeenCalledWith(
+      expect.stringMatching(/parallel-code-clipboard\.png$/),
+      png,
+    );
   });
 
-  it('prefers the GNOME copied-files list over text/uri-list', async () => {
-    const one = file('/home/me/one.txt');
-    const { result } = resolve({
-      [osClipboardType('x-special/gnome-copied-files')]: `copy\n${one.url}`,
-      'text/uri-list': file('/home/me/two.txt').url,
-    });
-    await expect(result).resolves.toEqual({ kind: 'file', path: one.path });
+  it('returns text when there is no file and the image is undecodable', async () => {
+    createFromBuffer.mockReturnValue({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) });
+    read.mockResolvedValue([item({ 'text/uri-list': 'https://example.com', 'image/png': 'x' })]);
+    readText.mockResolvedValue('hello');
+    expect(await resolveClipboardPaste()).toEqual({ kind: 'text', text: 'hello' });
+    expect(writeFile).not.toHaveBeenCalled();
   });
 
-  it('reads the first file of a CRLF text/uri-list, skipping comments', async () => {
-    const one = file('/home/me/one.txt');
-    const two = file('/home/me/two.txt');
-    const { result } = resolve({
-      'text/uri-list': `# from KDE\r\n${one.url}\r\n${two.url}`,
-    });
-    await expect(result).resolves.toEqual({ kind: 'file', path: one.path });
+  it('skips a format that fails to read and falls back to text', async () => {
+    read.mockResolvedValue([
+      {
+        types: [GNOME],
+        getType: async () => {
+          throw new Error('format vanished');
+        },
+      },
+    ]);
+    readText.mockResolvedValue('still pastes');
+    expect(await resolveClipboardPaste()).toEqual({ kind: 'text', text: 'still pastes' });
   });
 
-  it('saves a PNG image and returns its path', async () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const { result, saveImage } = resolve({ 'image/jpeg': new Uint8Array([1]), 'image/png': png });
-    await expect(result).resolves.toEqual({ kind: 'image', path: '/tmp/clip.png' });
-    expect(saveImage).toHaveBeenCalledWith(png, 'image/png');
+  it('prefers a PNG payload over JPEG', async () => {
+    createFromBuffer.mockReturnValue({ isEmpty: () => false, toPNG: () => Buffer.from('out') });
+    read.mockResolvedValue([item({ 'image/jpeg': 'jpeg' }), item({ 'image/png': 'png' })]);
+    await resolveClipboardPaste();
+    expect(createFromBuffer).toHaveBeenCalledWith(Buffer.from('png'));
   });
 
-  it('hands other image types over for conversion', async () => {
-    const { result, saveImage } = resolve({ 'image/jpeg': new Uint8Array([1, 2]) });
-    await expect(result).resolves.toEqual({ kind: 'image', path: '/tmp/clip.png' });
-    expect(saveImage).toHaveBeenCalledWith(new Uint8Array([1, 2]), 'image/jpeg');
-  });
-
-  it('falls back to text when an image does not decode', async () => {
-    const saveImage = vi.fn(() => Promise.resolve(null));
-    const clipboard = fakeClipboard({ 'image/bmp': new Uint8Array([1]) }, 'hello');
-    await expect(resolveClipboardPaste({ clipboard, saveImage })).resolves.toEqual({
-      kind: 'text',
-      text: 'hello',
-    });
-  });
-
-  it('returns plain text, or empty when there is nothing', async () => {
-    await expect(resolve({ 'text/plain': 'hi' }, 'hi').result).resolves.toEqual({
-      kind: 'text',
-      text: 'hi',
-    });
-    await expect(resolve({}).result).resolves.toEqual({ kind: 'empty' });
+  it('reports an empty clipboard', async () => {
+    expect(await resolveClipboardPaste()).toEqual({ kind: 'empty' });
   });
 });

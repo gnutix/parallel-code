@@ -340,6 +340,19 @@ describe('focus navigation neighbor map', () => {
     expect(mockStore.activeTaskId).toBe('task-2');
   });
 
+  it('keeps a staged prompt box in the grid while the side column is hidden', () => {
+    setTask('task-1', { promptInputRevealed: true });
+    mockStore.taskSplitMode['task-1'] = true;
+    mockStore.taskSideCollapsed = true;
+    mockStore.showPromptInput = false;
+    mockStore.focusedPanel['task-1'] = 'prompt';
+
+    navigateRow('up');
+
+    // Without the prompt row, focus falls back and leaves for the title.
+    expect(mockStore.focusedPanel['task-1']).toMatch(/^ai-terminal/);
+  });
+
   it('reaches a prompt box shown for a staged draft while the setting hides it', () => {
     setTask('task-1', { promptInputRevealed: true });
     mockStore.showPromptInput = false;

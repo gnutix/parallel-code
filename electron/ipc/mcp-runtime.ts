@@ -44,6 +44,8 @@ export interface McpRuntimeOptions {
   listProjects: () => Promise<TaskProject[]>;
   /** Asks the user whether an agent may create a task in another project; true allows. */
   confirmCrossProjectTask: (request: CrossProjectTaskRequest) => Promise<boolean>;
+  /** The image a project's own Dockerfile builds and whether it is built; null without one. */
+  projectDockerImage: (projectRoot: string) => Promise<{ image: string; built: boolean } | null>;
 }
 
 export interface McpRuntime {
@@ -121,6 +123,7 @@ export function createMcpRuntime(opts: McpRuntimeOptions): McpRuntime {
     confirmCrossProjectRead: opts.confirmCrossProjectRead,
     listProjects: opts.listProjects,
     confirmCrossProjectTask: opts.confirmCrossProjectTask,
+    projectDockerImage: opts.projectDockerImage,
   });
 
   async function prepareDelegationParent(task: TaskAuthorityInput): Promise<void> {

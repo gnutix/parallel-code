@@ -196,7 +196,8 @@ export function stopPrChecksWatcher(watchId: string): void {
   if (tasks.size === 0) clearTickInterval();
 }
 
-/** Polls a task's PRs now, e.g. after a merge or ready-for-review. With
+/** Polls a task's PRs now, e.g. after a merge or ready-for-review, and reports
+ *  each result even when unchanged. With
  *  `pushed`, the PRs of its pushed branch are marked as freshly pushed first:
  *  its primary PR and further PRs sharing that head. Nested repositories' PRs
  *  keep their state. Only a push may hide the current checks: without a new
@@ -207,7 +208,7 @@ export function refreshPrChecksWatcher(taskId: string, pushed: boolean): void {
   ensureInterval();
   // Poll now instead of up to a tick later: a merge or ready-for-review shows
   // at once, and GitHub may already report a pushed head.
-  for (const watchId of due) refreshOne(watchId).catch(handleGhError);
+  for (const watchId of due) refreshOne(watchId, true).catch(handleGhError);
 }
 
 /** A PR merged or reviewed in the browser is usually settled, so it would wait
@@ -388,7 +389,8 @@ async function readOriginSha(branch: PrBranch): Promise<string | null> {
   }
 }
 
-async function refreshOne(watchId: string): Promise<void> {
+/** `report` sends the result even when nothing changed: whoever asked learns when it looked. */
+async function refreshOne(watchId: string, report = false): Promise<void> {
   const entry = tasks.get(watchId);
   if (!entry) return;
 
@@ -516,7 +518,10 @@ async function refreshOne(watchId: string): Promise<void> {
   entry.hasFetched = true;
   entry.lastRefreshedAt = Date.now();
 
-  if (nothingChanged) return;
+  if (nothingChanged) {
+    if (report) sendUpdate(entry);
+    return;
+  }
 
   sendUpdate(entry);
 
@@ -645,41 +650,6 @@ export async function listOpenPrUrlsForBranch(
   worktreePath: string,
   branchName: string,
 ): Promise<string[]> {
-  const prs = await listPrRecordsForHead(worktreePath, branchName, 'open', 'url');
-  return prs.map((pr) => pr['url'] as string);
-}
-
-/** A PR of a branch, with what deciding whether it is a task's own takes. */
-export interface PrHead {
-  url: string;
-  state: string;
-  headRefOid: string;
-  headRefName: string;
-  /** The commit a merge added to the base branch; empty unless merged. */
-  mergeCommitOid: string;
-}
-
-/** PRs in every state whose head is `branchName`, newest first. */
-export async function listPrsForHead(worktreePath: string, branchName: string): Promise<PrHead[]> {
-  const prs = await listPrRecordsForHead(
-    worktreePath,
-    branchName,
-    'all',
-    'url,state,headRefOid,mergeCommit',
-  );
-  return prs.map((pr) => toPrHead(pr));
-}
-
-/**
- * `gh pr list --head` records of `branchName` in the repository's remotes'
- * hands: the head name matches exactly and a fork PR's owner is one of theirs.
- */
-async function listPrRecordsForHead(
-  worktreePath: string,
-  branchName: string,
-  state: 'open' | 'all',
-  fields: string,
-): Promise<Record<string, unknown>[]> {
   if (!(await isDirectory(worktreePath))) return [];
   const { stdout: remotes } = await exec('git', ['remote', '-v'], {
     cwd: worktreePath,
@@ -693,11 +663,11 @@ async function listPrRecordsForHead(
       'pr',
       'list',
       '--state',
-      state,
+      'open',
       '--head',
       branchName,
       '--json',
-      `${fields},headRefName,isCrossRepository,headRepositoryOwner`,
+      'url,headRefName,isCrossRepository,headRepositoryOwner',
       '--limit',
       '20',
     ],
@@ -712,7 +682,7 @@ async function listPrRecordsForHead(
   const parsed: unknown = JSON.parse(stdout);
   if (!Array.isArray(parsed)) return [];
   const owners = remoteOwners(remotes);
-  const prs: Record<string, unknown>[] = [];
+  const urls: string[] = [];
   for (const item of parsed) {
     if (!item || typeof item !== 'object') continue;
     const pr = item as Record<string, unknown>;
@@ -721,20 +691,9 @@ async function listPrRecordsForHead(
     // `--head` matches any fork's branch of that name; shared names such as
     // `develop` would otherwise pick up strangers' PRs.
     if (pr['isCrossRepository'] === true && !owners.has(headOwnerOf(pr))) continue;
-    prs.push(pr);
+    urls.push(url);
   }
-  return prs;
-}
-
-function toPrHead(r: Record<string, unknown>): PrHead {
-  const mergeCommit = r['mergeCommit'] as { oid?: unknown } | null | undefined;
-  return {
-    url: asString(r['url']) ?? '',
-    state: asString(r['state']) ?? 'UNKNOWN',
-    headRefOid: asString(r['headRefOid']) ?? '',
-    headRefName: asString(r['headRefName']) ?? '',
-    mergeCommitOid: asString(mergeCommit?.oid) ?? '',
-  };
+  return urls;
 }
 
 /** Lower-cased owners of the remotes in `git remote -v` output. */
@@ -768,14 +727,21 @@ async function isDirectory(path: string): Promise<boolean> {
 }
 
 /** A PR's state and head, without the checks `fetchPrStatus` also loads. */
-export async function fetchPrHead(prUrl: string): Promise<PrHead> {
+export async function fetchPrHead(
+  prUrl: string,
+): Promise<{ state: string; headRefOid: string; headRefName: string }> {
   const { stdout } = await exec(
     'gh',
-    ['pr', 'view', prUrl, '--json', 'url,state,headRefOid,headRefName,mergeCommit'],
+    ['pr', 'view', prUrl, '--json', 'state,headRefOid,headRefName'],
     { timeout: GH_TIMEOUT_MS, maxBuffer: GH_MAX_BUFFER },
   );
   const parsed: unknown = JSON.parse(stdout);
-  return toPrHead(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {});
+  const r = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  return {
+    state: asString(r['state']) ?? 'UNKNOWN',
+    headRefOid: asString(r['headRefOid']) ?? '',
+    headRefName: asString(r['headRefName']) ?? '',
+  };
 }
 
 /** Single gh call: combines PR state, review metadata, head SHA, and check runs in one fork.

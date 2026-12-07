@@ -23,6 +23,7 @@ import {
   handoffClaudeTerminal,
 } from './pty.js';
 import { resolveClipboardPaste } from './clipboard-paste.js';
+import { readImageDataUrl } from './image-file.js';
 import { loadEnvFile } from './env-file.js';
 import { registerAttentionHandlers } from './register-attention.js';
 import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
@@ -57,6 +58,7 @@ import {
   readPlanForWorktree,
 } from './plans.js';
 import { readFileTourContext } from './understanding-context.js';
+import { verifyTourCitations } from './tour-citations.js';
 import { saveTourFile } from './tour-files.js';
 import { readKanbanBoard, writeKanbanBoard } from './kanban.js';
 import { listThinkingTours } from './thinking-tours.js';
@@ -128,6 +130,8 @@ import type { CardConfigChange } from '../shared/card-config.js';
 import type { PrDraft } from '../shared/pr-draft.js';
 import type { GitHubCustomList } from '../shared/github-list.js';
 import type { TaskSuggestionRequest, TaskSuggestionResult } from '../shared/task-suggestion.js';
+import type { VisualizationOffer, VisualizationOfferResult } from '../shared/visualization.js';
+import type { FinishRequestInput, FinishRequestResult } from '../shared/finish-request.js';
 import {
   buildMcpLaunchArgs,
   isAntigravityCommand,
@@ -223,6 +227,7 @@ import {
   validatePath,
 } from './validate.js';
 import { registerDocumentHandlers } from '../documents/register.js';
+import { registerVoiceHandlers } from '../voice/register.js';
 import { registerSuperProductivityHandlers } from '../super-productivity/register.js';
 import { registerGitHubHandlers } from '../github/register.js';
 import { listSessionsForCwd } from '../sessions/scan.js';
@@ -1454,8 +1459,11 @@ export function registerAllHandlers(win: BrowserWindow): void {
   });
 
   ipcMain.handle(IPC.CheckPathExists, (_e, args) => {
-    validatePath(args.path, 'path');
-    return fs.existsSync(args.path);
+    assertString(args.path, 'path');
+    // Terminal links check ~/ paths too.
+    const filePath = expandHome(args.path);
+    validatePath(filePath, 'path');
+    return fs.existsSync(filePath);
   });
 
   // --- Plan watcher cleanup ---
@@ -1504,8 +1512,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
     assertOptionalString(args.printedPrUrl, 'printedPrUrl');
     // Only compared to branch names, never passed to git.
     assertOptionalString(args.baseBranch, 'baseBranch');
-    const hints = { printedPrUrl: args.printedPrUrl, baseBranch: args.baseBranch };
-    return detectTaskPrs(args.worktreePath, args.branchName, hints).catch((err: unknown) => {
+    return detectTaskPrs(args.worktreePath, args.branchName, {
+      printedPrUrl: args.printedPrUrl || undefined,
+      baseBranch: args.baseBranch || undefined,
+    }).catch((err: unknown) => {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (isGhMissingError(err)) {
         return { url: null, unavailable: 'missing' };
@@ -1746,6 +1756,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
   ipcMain.handle(IPC.ListCodexModels, () => listCodexModels());
 
   registerDocumentHandlers(win);
+  registerVoiceHandlers(win);
   registerSuperProductivityHandlers();
   registerGitHubHandlers();
 
@@ -1775,10 +1786,22 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return fs.promises.readFile(filePath, 'utf8');
   });
 
+  ipcMain.handle(IPC.ReadImageFile, (_e, args) => {
+    assertString(args.filePath, 'filePath');
+    const filePath = expandHome(args.filePath);
+    validatePath(filePath, 'filePath');
+    return readImageDataUrl(filePath);
+  });
+
   ipcMain.handle(IPC.ReadFileTourContext, (_e, args) => {
     validatePath(args.worktreePath, 'worktreePath');
     assertString(args.filePath, 'filePath');
     return readFileTourContext(args.worktreePath, args.filePath);
+  });
+
+  ipcMain.handle(IPC.VerifyTourCitations, (_e, args) => {
+    validatePath(args.worktreePath, 'worktreePath');
+    return verifyTourCitations(args.worktreePath, args.citations);
   });
 
   ipcMain.handle(IPC.SaveTourFile, (_e, args) => {
@@ -1870,8 +1893,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
         release();
         logWarn('notification', 'show failed', { ...warnCtx, err: error });
         // Surface the failure to the renderer so the UI can inform the user.
-        // Fires on Windows, and on macOS since Electron 42's UNNotification
-        // migration — notably for unsigned builds, which macOS refuses.
+        // NOTE: The `failed` event only fires on macOS starting in Electron 42
+        // (UNNotification migration). On Electron 40 (current), this code path
+        // is macOS-inert — it still fires on Windows. Once the project upgrades
+        // past Electron 42, this will activate for unsigned macOS builds too.
         if (!win.isDestroyed()) {
           win.webContents.send(IPC.NotificationFailed, {
             error: typeof error === 'string' ? error : String(error),
@@ -2079,6 +2104,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
       callRenderer<{ ok: boolean }>(IPC.MCP_PublishFinishItemsRequest, { taskId, items }),
     changeTaskSuggestions: (taskId: string, request: TaskSuggestionRequest) =>
       callRenderer<TaskSuggestionResult>(IPC.MCP_TaskSuggestionRequest, { taskId, request }),
+    offerVisualization: (taskId: string, offer: VisualizationOffer) =>
+      callRenderer<VisualizationOfferResult>(IPC.MCP_VisualizationOfferRequest, { taskId, offer }),
+    requestFinish: (taskId: string, input: FinishRequestInput) =>
+      callRenderer<FinishRequestResult>(IPC.MCP_FinishRequest, { taskId, input }),
     publishGitHubList: (taskId: string, list: GitHubCustomList) =>
       callRenderer<{ ok: boolean }>(IPC.MCP_PublishGitHubListRequest, { taskId, list }),
     getProjects: () => callRenderer<RemoteProject[]>(IPC.Remote_GetProjectsRequest, {}),

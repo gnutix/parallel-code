@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRIEF_MODELS } from '../../electron/shared/task-name-model';
 
 const { mockRequest, mockInvoke, mockDiff, mockHook } = vi.hoisted(() => ({
@@ -8,11 +8,16 @@ const { mockRequest, mockInvoke, mockDiff, mockHook } = vi.hoisted(() => ({
   mockDiff: { raw: 'diff --git a/q.ts b/q.ts\n+retry()' },
 }));
 vi.mock('../lib/model-request', () => ({ startModelRequest: mockRequest }));
-vi.mock('./agentHookStatus', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./agentHookStatus')>()),
-  getAgentHookStatus: () =>
-    mockHook.reply === undefined ? null : { lastAssistantMessage: mockHook.reply, updatedAt: 1 },
-}));
+vi.mock('./agentHookStatus', async (importOriginal) => {
+  const hooks = await importOriginal<typeof import('./agentHookStatus')>();
+  return {
+    ...hooks,
+    getAgentHookStatus: (agentId: string) =>
+      mockHook.reply === undefined
+        ? hooks.getAgentHookStatus(agentId)
+        : { lastAssistantMessage: mockHook.reply, updatedAt: 1 },
+  };
+});
 vi.mock('../lib/ipc', () => ({ invoke: mockInvoke }));
 vi.mock('../lib/load-task-diff', () => ({
   loadTaskDiff: () => Promise.resolve({ rawDiff: mockDiff.raw, cwd: '/wt' }),
@@ -25,6 +30,7 @@ vi.mock('./check-suite-state', () => ({
 
 import type { CardDefinition } from '../lib/cards';
 import { diffFingerprint } from '../lib/diff-excerpt';
+import { applyAgentHookEvent, clearAgentHookStatus } from './agentHookStatus';
 import { getModelCardRun, runModelCard, updateModelCards } from './card-models';
 import { saveCard, setSlotPinned } from './cards';
 import { setStore, store } from './core';
@@ -51,6 +57,9 @@ function answer(text: string) {
 const found = () => store.tasks.t1.cards?.risks?.values.found;
 
 beforeEach(() => {
+  clearAgentHookStatus('waiting-agent');
+  // Only the clock: model replies are awaited promises, which real timers keep running.
+  vi.useFakeTimers({ now: 5_000, toFake: ['Date'] });
   mockRequest.mockReset();
   mockInvoke.mockReset();
   mockDiff.raw = 'diff --git a/q.ts b/q.ts\n+retry()';
@@ -73,6 +82,10 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('runModelCard', () => {
   it('fills the card with the default model, tagged with the turn, dated by the diff it read', async () => {
     answer('{"found":[{"text":"No backoff cap","severity":"warn"}]}');
@@ -83,7 +96,7 @@ describe('runModelCard', () => {
     expect(options.settings).toEqual(BRIEF_MODELS.haiku);
     expect(found()).toEqual({
       type: 'items',
-      items: [{ text: 'No backoff cap', severity: 'warn', turn: 1 }],
+      items: [{ text: 'No backoff cap', severity: 'warn', turn: 1, at: 5_000 }],
     });
     expect(store.tasks.t1.cards?.risks?.fingerprint).toBe(diffFingerprint(mockDiff.raw));
   });
@@ -177,7 +190,7 @@ describe('runModelCard', () => {
     await run;
     expect(found()).toEqual({
       type: 'items',
-      items: [{ text: 'kept', severity: 'info', turn: 1 }],
+      items: [{ text: 'kept', severity: 'info', turn: 1, at: 5_000 }],
     });
   });
 
@@ -192,7 +205,7 @@ describe('runModelCard', () => {
     expect(getModelCardRun('t1', 'risks').error).toBe('Rate limited');
     expect(found()).toEqual({
       type: 'items',
-      items: [{ text: 'kept', severity: 'info', turn: 1 }],
+      items: [{ text: 'kept', severity: 'info', turn: 1, at: 5_000 }],
     });
   });
 
@@ -238,6 +251,31 @@ describe('runModelCard', () => {
     await run;
     expect(mockRequest).not.toHaveBeenCalled();
     expect(getModelCardRun('t1', 'risks')).toEqual({});
+  });
+
+  it('holds an after-turn model request if an agent asks for approval during its check', async () => {
+    const agentId = 'waiting-agent';
+    setStore('tasks', 't1', 'agentIds', [agentId]);
+    setStore('agents', agentId, { id: agentId, taskId: 't1', status: 'running' });
+    setStore('cardDefinitions', 0, 'source', { ...CARD.source, checkId: 'lint' } as never);
+    mockInvoke.mockImplementationOnce(async () => {
+      applyAgentHookEvent({
+        agentId,
+        taskId: 't1',
+        state: 'waiting',
+        event: 'PermissionRequest',
+        at: Date.now(),
+      });
+      return { run: { status: 'passed', outputTail: '' } };
+    });
+    await runModelCard('t1', 'risks');
+    expect(mockInvoke).toHaveBeenCalledOnce();
+    expect(mockRequest).not.toHaveBeenCalled();
+
+    mockInvoke.mockResolvedValueOnce({ run: { status: 'passed', outputTail: '' } });
+    answer('{"found":["requested"]}');
+    await runModelCard('t1', 'risks', { force: true });
+    expect(mockRequest).toHaveBeenCalledOnce();
   });
 });
 

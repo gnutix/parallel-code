@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Client suite: the unit suite renders Solid for the server, where effects never run.
-const { mockIsTaskWorking, mockDiff, mockRequest, mockInvoke } = vi.hoisted(() => ({
-  mockIsTaskWorking: vi.fn(),
+const { mockDiff, mockRequest, mockInvoke } = vi.hoisted(() => ({
   mockDiff: { raw: '' },
   mockRequest: vi.fn(),
   mockInvoke: vi.fn(() => Promise.resolve(undefined)),
@@ -18,19 +17,15 @@ vi.mock('../lib/load-task-diff', () => ({
   getTaskDiffBaseBranch: (_mode: string, base?: string) => base,
 }));
 vi.mock('./projects', () => ({ getProjectPath: () => '/repo' }));
-vi.mock('./taskStatus', () => ({
-  isTaskWorking: mockIsTaskWorking,
-  getAgentOutputTail: () => '',
-  normalizeCurrentFrame: (tail: string) => tail,
-}));
 
-import { appFactCard } from '../lib/app-facts';
+import { appFactCard, linksCard } from '../lib/app-facts';
 import { confidenceCard, type CardDefinition } from '../lib/cards';
 import { checkCard } from '../lib/check-card';
 import { legacyRatingValues } from '../lib/confidence-card';
 import { IPC } from '../../electron/ipc/channels';
 import { isConfidenceOutdated, type TaskConfidence } from '../lib/task-confidence';
 import { diffFingerprint } from '../lib/diff-excerpt';
+import { applyAgentHookEvent, clearAgentHookStatus } from './agentHookStatus';
 import { store, setStore } from './core';
 import { modelCallsPerTurn } from './cards';
 import { startTurnWatcher } from './turn-watcher';
@@ -49,6 +44,8 @@ const CHANGED = 'diff --git a/x b/x\n+changed';
 beforeEach(() => {
   vi.clearAllMocks();
   mockDiff.raw = '';
+  clearAgentHookStatus('agent-1');
+  setStore('agents', 'agent-1', { id: 'agent-1', taskId: 't1', status: 'running' });
   setStore('showCards', true);
   setStore('cardDefinitions', []);
   setStore('tasks', {
@@ -63,17 +60,20 @@ beforeEach(() => {
   });
 });
 
+function report(state: 'working' | 'waiting' | 'done', event: string, agentId = 'agent-1'): void {
+  applyAgentHookEvent({ taskId: 't1', agentId, state, event, at: Date.now() });
+}
+
 /** Runs one agent turn that changes the code, then lets it settle. */
 async function runTurn(diff = CHANGED): Promise<void> {
   vi.useFakeTimers();
   try {
     setStore('taskOrder', ['t1']);
-    mockIsTaskWorking.mockReturnValue(true);
+    report('working', 'UserPromptSubmit');
     const stop = startTurnWatcher();
     await vi.advanceTimersByTimeAsync(0);
     mockDiff.raw = diff;
-    mockIsTaskWorking.mockReturnValue(false);
-    setStore('taskOrder', ['t1']);
+    report('done', 'Stop');
     await vi.advanceTimersByTimeAsync(5_000);
     stop();
   } finally {
@@ -130,13 +130,50 @@ describe('startTurnWatcher', () => {
     expect(store.tasks.t1.codeFingerprint).toBeUndefined();
   });
 
+  it('collects the links of a turn with only Links on, without reading git', async () => {
+    setStore('cardDefinitions', [linksCard()]);
+    vi.useFakeTimers();
+    try {
+      setStore('taskOrder', ['t1']);
+      report('working', 'UserPromptSubmit');
+      const stop = startTurnWatcher();
+      await vi.advanceTimersByTimeAsync(0);
+      applyAgentHookEvent({
+        taskId: 't1',
+        agentId: 'agent-1',
+        state: 'done',
+        event: 'Stop',
+        at: Date.now(),
+        lastAssistantMessage: 'Saved shots/home.png.',
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(store.tasks.t1.cards?.links?.values.links).toEqual({
+      type: 'items',
+      // The time depends on the settle delay; links-card.client.test.tsx pins it.
+      items: [
+        {
+          text: 'shots/home.png',
+          severity: 'info',
+          file: 'shots/home.png',
+          turn: 1,
+          at: expect.any(Number),
+        },
+      ],
+    });
+    expect(store.tasks.t1.codeFingerprint).toBeUndefined();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
   it('reads an idle task once when a diff card is on, without waiting for a turn', async () => {
     setStore('cardDefinitions', [appFactCard('diff-size', true)]);
     mockDiff.raw = 'diff --git a/x b/x\n@@ -1 +1,2 @@\n+one\n+two\n-old';
     vi.useFakeTimers();
     try {
       setStore('taskOrder', ['t1']);
-      mockIsTaskWorking.mockReturnValue(false);
       const stop = startTurnWatcher();
       await vi.advanceTimersByTimeAsync(5_000);
       stop();
@@ -159,7 +196,6 @@ describe('startTurnWatcher', () => {
     vi.useFakeTimers();
     try {
       setStore('taskOrder', ['t1', 't2', 't3']);
-      mockIsTaskWorking.mockReturnValue(false);
       const stop = startTurnWatcher();
       await vi.advanceTimersByTimeAsync(4_100);
       expect(['t1', 't2', 't3'].map((id) => !!store.tasks[id].facts)).toEqual([true, false, false]);
@@ -194,7 +230,6 @@ describe('startTurnWatcher', () => {
     vi.useFakeTimers();
     try {
       setStore('taskOrder', ['t1']);
-      mockIsTaskWorking.mockReturnValue(false);
       const stop = startTurnWatcher();
       await vi.advanceTimersByTimeAsync(5_000);
       stop();
@@ -203,6 +238,33 @@ describe('startTurnWatcher', () => {
     }
     expect(store.tasks.t1.codeFingerprint).toBeDefined();
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it('waits for an approval in a second pane after the first agent stops', async () => {
+    vi.useFakeTimers();
+    setStore('taskOrder', ['t1']);
+    clearAgentHookStatus('agent-2');
+    setStore('tasks', 't1', 'agentIds', ['agent-1', 'agent-2']);
+    setStore('agents', 'agent-2', { id: 'agent-2', taskId: 't1', status: 'running' });
+    setStore('cardDefinitions', [modelCard('a', 'after-turn')]);
+    mockDiff.raw = CHANGED;
+    mockRequest.mockReturnValue({ result: Promise.resolve('{"now":"Done"}'), cancel: vi.fn() });
+    report('working', 'UserPromptSubmit');
+    const stop = startTurnWatcher();
+    try {
+      report('waiting', 'PermissionRequest', 'agent-2');
+      report('done', 'Stop');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(store.tasks.t1.codeFingerprint).toBeUndefined();
+      expect(mockRequest).not.toHaveBeenCalled();
+
+      report('done', 'Stop', 'agent-2');
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(mockRequest).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 
   it("runs an after-turn check card after a turn, from that turn's diff, but not on a first read", async () => {
@@ -216,7 +278,6 @@ describe('startTurnWatcher', () => {
     vi.useFakeTimers();
     try {
       setStore('taskOrder', ['t1']);
-      mockIsTaskWorking.mockReturnValue(false);
       const stop = startTurnWatcher();
       await vi.advanceTimersByTimeAsync(5_000);
       stop();

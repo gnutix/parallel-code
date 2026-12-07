@@ -1,9 +1,9 @@
 import { DocumentIcon } from './icons';
 import { IPC } from '../../electron/ipc/channels';
-import { isExecutablePath } from '../../electron/shared/executable-path';
+import { isImagePath } from '../../electron/shared/image-file';
 import { editAsDocument } from '../documents/store';
 
-import { isMarkdownPath } from '../lib/canvas-tabs';
+import { fileLinkKind } from '../lib/file-kind';
 import { invoke } from '../lib/ipc';
 import { errMessage } from '../lib/log';
 import { isMac } from '../lib/platform';
@@ -43,28 +43,8 @@ export interface FileLinkContext {
   openInSidePanel?: (relativePath: string) => void;
   /** Present where the task has a changes dialog; a listed file opens there by default. */
   changes?: ChangesLink;
-}
-
-/** Each kind of file decides which places a link can open it in. */
-export type FileLinkKind = 'folder' | 'markdown' | 'html' | 'binary' | 'executable' | 'text';
-
-// shortcut: known extensions only — unknown binaries count as text and go to the editor
-const BINARY_RE =
-  /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|zip|tar|gz|tgz|7z|mp3|mp4|m4v|mov|avi|mkv|wav|webm|woff2?|ttf|otf|sqlite|db)$/i;
-
-/** True for media, archives, fonts and other files that can't be read as source. */
-export function isBinaryPath(filePath: string): boolean {
-  return BINARY_RE.test(filePath);
-}
-
-// shortcut: only a trailing slash marks a folder — a stat over IPC would catch the rest
-export function fileLinkKind(filePath: string): FileLinkKind {
-  if (filePath.endsWith('/')) return 'folder';
-  if (isMarkdownPath(filePath)) return 'markdown';
-  if (/\.html?$/i.test(filePath)) return 'html';
-  // The default app would run these, so they only open in the editor.
-  if (isExecutablePath(filePath)) return 'executable';
-  return isBinaryPath(filePath) ? 'binary' : 'text';
+  /** Present where the task has the in-app image viewer; images open there by default. */
+  openImage?: (filePath: string) => void;
 }
 
 /** The worktree-relative path the side panel and line jumps need, or undefined outside it. */
@@ -74,13 +54,13 @@ export function worktreeRelativePath(worktreePath: string, filePath: string): st
   return relative && !relative.split('/').includes('..') ? relative : undefined;
 }
 
-function notifyOnFailure(filePath: string, opening: Promise<unknown>): void {
+export function notifyOnFailure(filePath: string, opening: Promise<unknown>): void {
   opening.catch((err: unknown) =>
     showNotification(`Could not open ${filePath}: ${errMessage(err)}`),
   );
 }
 
-function openWithDefaultApp(filePath: string): void {
+export function openWithDefaultApp(filePath: string): void {
   // shell.openPath reports failure as a returned message, not a rejection.
   const opening = invoke<string>(IPC.OpenPath, { filePath }).then((message) => {
     if (message) throw new Error(message);
@@ -90,6 +70,9 @@ function openWithDefaultApp(filePath: string): void {
 
 /** Main expands ~/ for every channel; the renderer can't resolve other relative paths. */
 const isOpenablePath = (filePath: string) => /^~?\//.test(filePath);
+/** Windows terminals resolve links to drive paths, which the image channel accepts too. */
+const isViewablePath = (filePath: string) =>
+  isOpenablePath(filePath) || /^[a-z]:[\\/]/i.test(filePath);
 
 /** Only the line-jump channel knows the editor's line syntax, and it takes worktree files. */
 function openWithEditor(
@@ -103,7 +86,7 @@ function openWithEditor(
   else notifyOnFailure(filePath, openInEditor(editorCommand, filePath));
 }
 
-function copyPath(filePath: string): void {
+export function copyPath(filePath: string): void {
   navigator.clipboard
     .writeText(filePath)
     .then(() => showNotification('Path copied to clipboard'))
@@ -197,8 +180,13 @@ export function fileLinkMenu(
       : kind === 'executable'
         ? undefined
         : defaultApp;
+  const openImage = ctx.openImage;
+  const viewer =
+    openImage && isViewablePath(filePath) && isImagePath(filePath)
+      ? () => openImage(filePath)
+      : undefined;
   const openChanges = kind === 'folder' ? undefined : changesOpener(filePath, ctx);
-  // Images, videos and other binaries open in their viewer even when changed: a diff can't show them.
+  // Images, videos and other binaries open in a viewer even when changed: a diff can't show them.
   const changesLeads = openChanges && kind !== 'binary';
   const open =
     (changesLeads ? openChanges : undefined) ??
@@ -206,7 +194,7 @@ export function fileLinkMenu(
       folder: defaultApp,
       markdown: () => (ctx.openMarkdown ?? ctx.openDialog)(filePath),
       html: defaultApp,
-      binary: defaultApp,
+      binary: viewer ?? defaultApp,
       executable: editor,
       text: editor,
     }[kind];
@@ -234,13 +222,20 @@ export function fileLinkMenu(
       ...editAsDocumentActions(filePath),
       ...(editor === defaultApp ? [] : editorItems),
     ],
-    binary: [defaultAppItem],
+    binary: [
+      ...(viewer
+        ? [{ label: 'Open in viewer', icon: () => <EyeIcon size={14} />, run: viewer }]
+        : []),
+      defaultAppItem,
+    ],
     executable: editorItems,
     text: editorItems,
   }[kind];
-  const revealItems = openable
-    ? [{ label: 'Show in folder', icon: () => <FolderIcon size={14} />, run: reveal }]
-    : [];
+  // A folder's "Open folder" already shows it; revealing it in its parent only confuses.
+  const revealItems =
+    openable && kind !== 'folder'
+      ? [{ label: 'Show in folder', icon: () => <FolderIcon size={14} />, run: reveal }]
+      : [];
   const changesItems = openChanges
     ? [
         {

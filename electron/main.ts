@@ -18,6 +18,7 @@ import { stopAllTaskScreens } from './ipc/task-screens.js';
 import { removeAllCanvasConfigs } from './mcp/canvas-config.js';
 import { stopAllPlanWatchers } from './ipc/plans.js';
 import { stopAllDocumentWork } from './documents/register.js';
+import { stopVoice } from './voice/register.js';
 import { verificationRunner } from './ipc/verify.js';
 import { IPC } from './ipc/channels.js';
 import { gateIpcHandlersOn, resolveLoginShellEnv } from './login-env.js';
@@ -26,6 +27,7 @@ import {
   handleProtocolUrl,
   registerParallelCodeProtocol,
 } from './super-productivity/protocol.js';
+import { guardFrameNavigation, registerVizFrameProtocol } from './viz-frame.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -217,6 +219,7 @@ function createWindow() {
         .catch((e: unknown) => console.warn('[main] Failed to open external URL:', e));
     }
   });
+  guardFrameNavigation(mainWindow.webContents);
 
   // Inject CSS to make data-tauri-drag-region work in Electron
   mainWindow.webContents.on('did-finish-load', () => {
@@ -274,6 +277,8 @@ if (shouldStartApp) {
   });
 
   app.whenReady().then(async () => {
+    registerVizFrameProtocol();
+
     // Grant microphone and clipboard access (deny camera/video)
     session.defaultSession.setPermissionRequestHandler(
       (_webContents, permission, callback, details) => {
@@ -358,6 +363,7 @@ app.on('will-quit', () => {
   stopAgentHookRuntime();
   stopAllPlanWatchers();
   stopAllDocumentWork();
+  stopVoice();
 });
 
 // "Keep them alive in the background" hides the window; without this the dock

@@ -1,6 +1,6 @@
 import { createStore } from 'solid-js/store';
 import { DEFAULT_TERMINAL_FONT } from '../lib/fonts';
-import { defaultCards } from '../lib/app-facts';
+import { defaultCards, linksCard } from '../lib/app-facts';
 import { getLocalDateKey } from '../lib/date';
 import { defaultPresetForTone } from '../lib/look';
 import {
@@ -13,6 +13,7 @@ import {
   DEFAULT_KEEP_WARM_INTERVAL_MINUTES,
   DEFAULT_KEEP_WARM_MAX_HOURS,
 } from './keep-warm-policy';
+import { SP_FOCUS_SETTLE_MS } from '../../electron/shared/super-productivity';
 import type { AppStore, UsageState } from './types';
 
 const EMPTY_USAGE: UsageState = {
@@ -80,13 +81,16 @@ export const [store, setStore] = createStore<AppStore>({
   autoTrustFolders: false,
   showPlans: true,
   kanbanHideDetails: false,
+  docTourCards: false,
+  agentTourFocus: false,
   modelTaskNames: false,
+  autoBabysit: false,
   taskNameModel: DEFAULT_TASK_NAME_MODEL,
   taskSideCollapsed: false,
   briefModel: DEFAULT_BRIEF_MODEL,
   showCards: true,
   // A new install starts with the free cards on; restore adds them switched off for existing ones.
-  cardDefinitions: defaultCards(true),
+  cardDefinitions: [...defaultCards(true), linksCard()],
   cardsOfferPending: false,
   reviewGuidance: '',
   showSidebarTips: true,
@@ -120,6 +124,10 @@ export const [store, setStore] = createStore<AppStore>({
   githubIssuesLabel: null,
   kanbanProjectId: null,
   showArena: false,
+  showVisualizations: false,
+  vizSidePanel: false,
+  visualizations: [],
+  activeVisualizationId: null,
   thinkingSpace: null,
   keybindingPreset: 'default',
   keybindingOverridesByPreset: {},
@@ -127,6 +135,7 @@ export const [store, setStore] = createStore<AppStore>({
   featureHintsEnabled: true,
   seenFeatureHints: [],
   superProductivityGroupTasks: false,
+  superProductivityMinFocusMs: SP_FOCUS_SETTLE_MS,
   taskIdeas: [],
   lastIdeaProjectId: null,
   focusMode: false,
@@ -140,6 +149,8 @@ export const [store, setStore] = createStore<AppStore>({
   allowCrossProjectReads: false,
   allowCrossProjectTasks: false,
   documentWorkspacesEnabled: false,
+  voiceToursEnabled: false,
+  voiceSpeed: 1,
   documentFullWidth: false,
   activeDocumentProjectId: null,
   coordinatorNotificationDelayMs: 60_000,

@@ -1339,6 +1339,12 @@ function hasRunningAgentActivity(taskId: string, predicate: (id: string) => bool
   });
 }
 
+/** After-turn work waits for every live agent, including one paused at a question. */
+export function areTaskAgentsSettled(taskId: string): boolean {
+  // eslint-disable-next-line solid/reactivity -- the predicate runs synchronously in the caller's reactive scope
+  return !hasRunningAgentActivity(taskId, (id) => !isAgentSettled(id));
+}
+
 function hasShellActivity(taskId: string, predicate: (id: string) => boolean): boolean {
   return store.tasks[taskId]?.shellAgentIds.some((id) => predicate(id)) ?? false;
 }
@@ -1614,6 +1620,9 @@ async function refreshTaskGitStatus(
     if (!store.tasks[taskId] || !isCurrentGitRefresh(taskId, version)) return;
     const refreshedAt = Date.now();
     const next: TaskGitStatusSnapshot = {
+      // Optional keys the merge below would otherwise keep from an older snapshot.
+      remote: undefined,
+      remote_divergence: undefined,
       ...status,
       refreshedAt,
       // Solid's setStore MERGES objects at a path instead of replacing them,

@@ -19,6 +19,7 @@ export {
   PROJECT_COLORS,
 } from './projects';
 export { removeProjectWithTasks } from './project-cleanup';
+export { setAutoBabysit } from './pr-auto-babysit';
 export {
   loadAgents,
   addAgentToTask,
@@ -157,6 +158,8 @@ export {
   toggleArena,
   openThinkingSpace,
   setDocumentWorkspacesEnabled,
+  setVoiceToursEnabled,
+  setVoiceSpeed,
   toggleFocusMode,
   toggleTaskFocusMode,
   workspaceView,
@@ -176,6 +179,8 @@ export {
   setAutoTrustFolders,
   setShowPlans,
   setKanbanHideDetails,
+  setDocTourCards,
+  setAgentTourFocus,
   setShowPromptInput,
   setModelTaskNames,
   setTaskNameModel,
@@ -233,6 +238,7 @@ export {
   isAgentTrustQuestionAutoHandled,
   isAutoTrustSettling,
   isAgentAskingQuestion,
+  isAgentBlockedOnInput,
   isAgentIdle,
   getBranchDivergence,
   refreshTaskStatus,
@@ -325,6 +331,7 @@ export {
   listSpProjects,
   setProjectSpMapping,
   setSpGroupTasks,
+  setSpMinFocusMs,
   trackTaskInSp,
   dismissSpBanner,
   armSpCompletion,

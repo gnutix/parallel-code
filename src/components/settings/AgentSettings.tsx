@@ -16,6 +16,7 @@ import {
   setKeepWarmEnabled,
   setKeepWarmIntervalMinutes,
   setKeepWarmMaxHours,
+  setAutoBabysit,
 } from '../../store/store';
 import {
   DEFAULT_KEEP_WARM_INTERVAL_MINUTES,
@@ -201,6 +202,14 @@ export function AgentSettings() {
             over. Default: {DEFAULT_KEEP_WARM_MAX_HOURS}.
           </span>
         </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Pull requests">
+        <SettingsCheckboxRow
+          label="Babysit new pull requests automatically"
+          checked={store.autoBabysit}
+          onChange={setAutoBabysit}
+          description="Turns on Babysit for each pull request you open from a task from now on, so failing checks and merge conflicts go to its agent until CI passes. Turning Babysit off on a task keeps it off for that pull request."
+        />
       </SettingsSection>
       <SettingsSection title="Orchestration">
         <SettingsCheckboxRow

@@ -110,6 +110,7 @@ import {
   listRunningAgentIds,
   listBusyShellIds,
   onPtyEvent,
+  projectDockerImage,
   projectImageTag,
   resizeAgent,
   setAgentRemoteSize,
@@ -2096,6 +2097,42 @@ describe('dockerImageExists', () => {
         dockerfilePath: '/nonexistent/Dockerfile',
       }),
     ).resolves.toBe(false);
+  });
+});
+
+describe('projectDockerImage', () => {
+  type ExecCallback = (err: Error | null, stdout: string) => void;
+  const answer = (stdout: string) =>
+    mockExecFile.mockImplementationOnce(
+      (_command: string, _args: string[], _options: unknown, callback: ExecCallback) =>
+        callback(null, stdout),
+    );
+  // Drops answers queued by earlier tests that never reached docker.
+  beforeEach(() => mockExecFile.mockReset());
+
+  function projectWithDockerfile(): { projectRoot: string; dockerfilePath: string } {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-project-image-'));
+    tempPaths.push(projectRoot);
+    fs.mkdirSync(path.join(projectRoot, '.parallel-code'));
+    const dockerfilePath = path.join(projectRoot, '.parallel-code', 'Dockerfile');
+    fs.writeFileSync(dockerfilePath, 'FROM php:8.3\n');
+    return { projectRoot, dockerfilePath };
+  }
+
+  it('is null for a project without its own Dockerfile', async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-project-image-'));
+    tempPaths.push(projectRoot);
+    await expect(projectDockerImage(projectRoot)).resolves.toBeNull();
+  });
+
+  it('names the image and whether it is built from the Dockerfile as it is now', async () => {
+    const { projectRoot, dockerfilePath } = projectWithDockerfile();
+    const image = projectImageTag(dockerfilePath);
+    answer('image-id');
+    answer(hashDockerfile(dockerfilePath) ?? '');
+    await expect(projectDockerImage(projectRoot)).resolves.toEqual({ image, built: true });
+    answer('');
+    await expect(projectDockerImage(projectRoot)).resolves.toEqual({ image, built: false });
   });
 });
 

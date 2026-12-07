@@ -69,6 +69,9 @@ export interface IndependentTaskRequest {
   launchId: string;
   /** Another project the user approved; without it, the creator's project. */
   projectId?: string;
+  /** With projectId, when the creator runs in Docker: the target project's own built image,
+   *  which the task runs in instead of the creator's. */
+  targetDockerImage?: string;
 }
 
 /** An agent's request to bring an existing worktree of its project back as a top-level

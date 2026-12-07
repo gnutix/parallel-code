@@ -77,6 +77,8 @@ interface CreateIndependentTaskRequest extends RendererRequest {
   launchId: string;
   /** Set only for another project the user approved. */
   projectId?: string;
+  /** That project's own built image, for a creator in Docker; main checked it exists. */
+  targetDockerImage?: string;
 }
 
 interface ImportWorktreeRequest extends RendererRequest, ImportWorktreeInput {}
@@ -126,6 +128,16 @@ function handleGetProjects(req: RendererRequest): void {
       lastUsed: p.id === store.lastProjectId,
       agentName: defaultAgent()?.name ?? '',
     })),
+  );
+}
+
+/** Code projects with their folders, for main to resolve the project an agent names and
+ *  find that project's own Docker image. Unlike handleGetProjects, never sent to the phone. */
+function handleListTaskProjects(req: RendererRequest): void {
+  reply(
+    req.reqId,
+    true,
+    codeProjects().map((p) => ({ id: p.id, name: p.name, path: p.path })),
   );
 }
 
@@ -229,7 +241,9 @@ async function handleCreateTask(req: CreateTaskRequest): Promise<void> {
 }
 
 /** A top-level task an agent asked for: the creator's agent and sandbox, no parent, in the
- *  creator's project or another one the user approved. */
+ *  creator's project or another one the user approved. In another project, a creator in
+ *  Docker hands on its container but not always its image: main picks the target's own image
+ *  when it is built. */
 async function handleCreateIndependentTask(req: CreateIndependentTaskRequest): Promise<void> {
   try {
     if (!isKnownTask(store.tasks, req.creatorTaskId)) throw new Error('Creating task not found');
@@ -241,6 +255,8 @@ async function handleCreateIndependentTask(req: CreateIndependentTaskRequest): P
     if (!project) throw new Error('Project not found');
     const agentDef = creator.agentIds[0] ? store.agents[creator.agentIds[0]]?.def : undefined;
     if (!agentDef) throw new Error('Creating agent not found');
+    const targetImage =
+      req.projectId !== undefined && creator.dockerMode ? req.targetDockerImage : undefined;
 
     const taskId = await createTask({
       name: req.name,
@@ -253,8 +269,8 @@ async function handleCreateIndependentTask(req: CreateIndependentTaskRequest): P
       // never opted into skipping prompts, so a task there always starts with them on.
       skipPermissions: req.projectId === undefined && creator.propagateSkipPermissions === true,
       dockerMode: creator.dockerMode,
-      dockerSource: creator.dockerSource,
-      dockerImage: creator.dockerImage,
+      dockerSource: targetImage !== undefined ? 'project' : creator.dockerSource,
+      dockerImage: targetImage ?? creator.dockerImage,
       // The user did not ask for this task directly, so it must not take focus.
       activate: false,
       // Building the worktree takes a while; the user may pause creation meanwhile.
@@ -560,6 +576,12 @@ export function startRemoteTaskHandlers(): () => void {
       if (data && typeof data === 'object') handleGetProjects(data as RendererRequest);
     },
   );
+  const offTaskProjects = window.electron.ipcRenderer.on(
+    IPC.MCP_ListProjectsRequest,
+    (data: unknown) => {
+      if (data && typeof data === 'object') handleListTaskProjects(data as RendererRequest);
+    },
+  );
   const offAgents = window.electron.ipcRenderer.on(IPC.Remote_GetAgentsRequest, (data: unknown) => {
     if (data && typeof data === 'object') void handleGetAgents(data as RendererRequest);
   });
@@ -841,6 +863,7 @@ export function startRemoteTaskHandlers(): () => void {
     offProjects();
     offCreate();
     offCreateIndependent();
+    offTaskProjects();
     offImportWorktree();
     offAgents();
     offGetNotes();

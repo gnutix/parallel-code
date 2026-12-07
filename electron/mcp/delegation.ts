@@ -16,6 +16,7 @@ import {
 } from './cross-project-reads.js';
 import {
   crossProjectPromptProblem,
+  crossProjectTaskDocker,
   resolveTaskProject,
   type CrossProjectTaskRequest,
   type TaskProject,
@@ -243,6 +244,10 @@ export class DelegationService {
       listProjects: () => Promise<TaskProject[]>;
       /** Asks the user before each task an agent creates in another project; true allows. */
       confirmCrossProjectTask: (request: CrossProjectTaskRequest) => Promise<boolean>;
+      /** The image a project's own Dockerfile builds and whether it is built; null without one. */
+      projectDockerImage: (
+        projectRoot: string,
+      ) => Promise<{ image: string; built: boolean } | null>;
     },
   ) {
     this.orchestrationEnabled = options.orchestrationEnabled ?? true;
@@ -601,11 +606,12 @@ export class DelegationService {
       this.creationGuard(creatorTaskId, caller, true);
     });
     this.openIndependent.set(key, undefined);
-    const launch = (projectId?: string) =>
+    const launch = (target?: { projectId: string; dockerImage?: string }) =>
       this.options.createIndependent({
         ...request,
         launchId,
-        ...(projectId !== undefined && { projectId }),
+        ...(target && { projectId: target.projectId }),
+        ...(target?.dockerImage !== undefined && { targetDockerImage: target.dockerImage }),
       });
     const promise = (
       project === undefined
@@ -632,7 +638,8 @@ export class DelegationService {
    * Resolves the project an agent named and, when it is not the creator's own, asks the user
    * before the task starts there. Unlike reads, creation waits for the answer: the agent needs
    * the result, and every task it starts in another project is one the user approved.
-   * Resolves to the target project's id, or undefined for the creator's own project.
+   * Resolves to the target project's id, with its own Docker image when the task runs in that
+   * one rather than the creator's, or undefined for the creator's own project.
    */
   private async confirmCrossProjectTask(
     creatorTaskId: string,
@@ -640,18 +647,15 @@ export class DelegationService {
     request: { name: string; prompt: string },
     epoch: number,
     caller: SessionCaller,
-  ): Promise<string | undefined> {
+  ): Promise<{ projectId: string; dockerImage?: string } | undefined> {
     const creator = this.requireTask(creatorTaskId);
     const target = resolveTaskProject(await this.options.listProjects(), ref);
     if (typeof target === 'string') throw new DelegationError(target);
     if (target.id === creator.projectId) return undefined;
-    // The dialog shows the whole prompt, so the user approves every word the new agent gets.
+    // The dialog shows the whole prompt, so the user approves every word the new agent gets:
+    // nothing past the limits and nothing the dialog draws as blank.
     const promptProblem = crossProjectPromptProblem(request.prompt);
     if (promptProblem) throw new DelegationError(promptProblem);
-    if (UNSAFE_TEXT.test(request.prompt))
-      throw new DelegationError(
-        'A task in another project takes a prompt without terminal or invisible control characters, so the user sees all of it before allowing it',
-      );
     // Anything that changed while the agent waited (setting, pause, orchestration, session)
     // is checked again both before the dialog opens and after the user answers.
     const recheck = () => {
@@ -659,27 +663,37 @@ export class DelegationService {
       this.assertOrchestrationEnabled(epoch);
       this.creationGuard(creatorTaskId, caller, true);
     };
-    const answer = this.crossProjectTaskQueue.then(() => {
+    const answer = this.crossProjectTaskQueue.then(async () => {
       recheck();
-      return this.options.confirmCrossProjectTask({
+      // Looked up right before the dialog, so it names the image the task gets.
+      const docker = crossProjectTaskDocker(
+        creator,
+        creator.dockerMode ? await this.options.projectDockerImage(target.path) : null,
+      );
+      recheck();
+      const allowed = await this.options.confirmCrossProjectTask({
         creatorTaskName: creator.name,
         projectName: this.projectOf(creator).projectName,
         targetProjectName: target.name,
         name: request.name,
         prompt: request.prompt,
-        docker: creator.dockerMode
-          ? { ...(creator.dockerImage !== undefined && { image: creator.dockerImage }) }
-          : null,
+        docker,
       });
+      return { allowed, docker };
     });
     this.crossProjectTaskQueue = answer.catch(() => undefined);
-    if (!(await answer))
+    const { allowed, docker } = await answer;
+    if (!allowed)
       throw new DelegationError(
         `The user declined creating this task in project "${target.name}". Do not retry; ask the user if you still need it.`,
         403,
       );
     recheck();
-    return target.id;
+    return {
+      projectId: target.id,
+      ...(docker?.imageOf === 'target' &&
+        docker.image !== undefined && { dockerImage: docker.image }),
+    };
   }
 
   /** Brings a worktree back as a top-level task the user reviews, open to the same sessions

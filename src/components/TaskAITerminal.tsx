@@ -24,6 +24,9 @@ import {
   showNotification,
   retryTeleportInRepo,
   toggleAITerminalLayout,
+  runsInDocker,
+  dockerImageOf,
+  dockerMountsWorktreeParent,
 } from '../store/store';
 import { markDirty } from '../lib/terminalFitManager';
 import { forgetAgentOutput, isAgentAskingQuestion, isAgentSettled } from '../store/taskStatus';
@@ -68,6 +71,7 @@ import { codexResumeId } from '../../electron/shared/codex-resume';
 import type { Agent, Task } from '../store/types';
 import type { AgentDef } from '../ipc/types';
 import type { PromptInputHandle } from './PromptInput';
+import { launchAgentDef } from '../store/project-chat-models';
 import { buildTaskAgentArgs, isResumeArgsFailure } from '../lib/agent-args';
 
 interface TaskAITerminalProps {
@@ -947,7 +951,7 @@ function AgentTerminalPane(props: {
                     }
                     command={a().def.command}
                     args={buildTaskAgentArgs(
-                      a().def,
+                      launchAgentDef(props.task, a().def),
                       props.task,
                       a().resumed,
                       a().id,
@@ -955,27 +959,9 @@ function AgentTerminalPane(props: {
                     )}
                     cwd={props.task.worktreePath}
                     envFile={store.agentEnvFiles[a().def.id]}
-                    dockerMode={
-                      props.task.dockerMode ||
-                      Boolean(
-                        props.task.coordinatedBy &&
-                        store.tasks[props.task.coordinatedBy]?.dockerMode,
-                      )
-                    }
-                    dockerImage={
-                      props.task.dockerMode
-                        ? props.task.dockerImage
-                        : props.task.coordinatedBy
-                          ? store.tasks[props.task.coordinatedBy]?.dockerImage
-                          : undefined
-                    }
-                    dockerMountWorktreeParent={
-                      (props.task.coordinatorMode && props.task.dockerMode) ||
-                      Boolean(
-                        props.task.coordinatedBy &&
-                        store.tasks[props.task.coordinatedBy]?.dockerMode,
-                      )
-                    }
+                    dockerMode={runsInDocker(props.task)}
+                    dockerImage={dockerImageOf(props.task)}
+                    dockerMountWorktreeParent={dockerMountsWorktreeParent(props.task)}
                     attachExisting={a().attachExisting}
                     preserveSessionOnCleanup
                     onExit={(code) => {

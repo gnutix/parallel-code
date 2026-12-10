@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   color: var(--fg);
-  background: var(--task-panel-bg, var(--bg-elevated));
+  background: var(--chat-bg, var(--task-panel-bg, var(--bg-elevated)));
   font: 13px/1.5 var(--font-ui);
 }
 .chat-conversation {
@@ -112,7 +112,9 @@
   max-width: 85%;
   margin: 4px 0 0 auto;
   padding: 12px 16px;
-  background: var(--chat-surface);
+  /* A faint accent tint tells your turns apart from the agent's at a glance and
+     follows each look's accent without per-look rules. */
+  background: color-mix(in srgb, var(--chat-accent) 10%, var(--chat-surface));
   border: 1px solid transparent;
   border-radius: 16px;
   font-size: 13.5px;
@@ -159,12 +161,38 @@
 .chat-ui .chat-copy[data-copied='true']:enabled {
   color: var(--success);
 }
-/* The block scrolls sideways, so its copy button sits on a wrapper that does not. */
+/* The copy button sits on a wrapper so it stays put if the block ever scrolls. */
 .chat-code {
   position: relative;
 }
 .chat-markdown.plan-markdown .chat-code > pre {
   margin: 0;
+}
+/* Soft-wrap code in chat replies: the pane is narrow, and a sideways scroll hid
+   the end of long commands and paths. Copy still takes the unwrapped text. */
+.chat-ui .chat-markdown.plan-markdown pre,
+.chat-ui .chat-markdown.plan-markdown pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Wrapped lines reach the right edge; keep them clear of the copy button. Set
+   before the button's wrapper exists, so a block does not re-wrap when a reply
+   finishes streaming. */
+.chat-ui .chat-markdown.plan-markdown pre {
+  padding-right: 36px;
+}
+/* Code sits a step below the panel while bubbles sit a step above, so the two
+   never read as the same surface. Lightness is shifted rather than mixed with
+   black so light looks get a soft grey, not a dark slab; the floor keeps it
+   visible on a pure black panel (midnight). Gated because an unsupported value
+   containing var() computes to no background at all on older phone browsers
+   instead of falling back to the shared code-block rule. */
+@supports (color: oklch(from red l c h)) {
+  .chat-ui .chat-markdown.plan-markdown pre {
+    background: oklch(
+      from var(--chat-bg, var(--task-panel-bg, var(--bg-elevated))) max(l - 0.04, 0.12) c h
+    );
+  }
 }
 .chat-ui .chat-code > .chat-copy {
   position: absolute;
@@ -223,7 +251,7 @@
 .chat-tool summary::before {
   content: '›';
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-subtle);
   transition: transform var(--motion-fast) var(--ease-out);
 }
 .chat-tool[open] summary::before {
@@ -235,12 +263,19 @@
   font-size: 11px;
   flex: none;
 }
+/* Routine tool rows stay a step dimmer than the answer prose around them;
+   hover, an open row, or a running or failed status brings them back. */
 .chat-tool-label {
+  color: var(--fg-muted);
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.chat-tool summary:is(:hover, :focus-visible) .chat-tool-label,
+.chat-tool:is([open], [data-status='running'], [data-status='failed']) > summary .chat-tool-label {
+  color: var(--fg);
 }
 .chat-tool[data-status='running'] {
   border-left-color: var(--chat-accent);
@@ -890,6 +925,25 @@
 .chat-activity-group > .chat-review {
   margin-top: 6px;
 }
+/* A task the agent started: plain like other routine links, unless it waits for the user. */
+.chat-thread {
+  display: flex;
+  gap: 4px;
+  max-width: 100%;
+  text-align: left;
+}
+.chat-thread-name {
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-thread-status {
+  flex: none;
+}
+.chat-thread[data-urgent] .chat-thread-status {
+  color: var(--warning);
+}
 .chat-file {
   display: flex;
   gap: 8px;
@@ -1102,6 +1156,94 @@
   object-fit: cover;
   border-radius: 3px;
 }
+.chat-image-chip {
+  display: flex;
+  max-width: 100%;
+}
+.chat-image-chip > button:first-child {
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.chat-image-chip > button:last-child {
+  border-left: none;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.chat-image-chip small {
+  color: var(--fg-muted);
+}
+.image-annotator-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.image-annotator {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+/* Shrink-wraps the image so markers placed in percent land on the pixels they mark. */
+.image-annotator-canvas {
+  position: relative;
+  align-self: center;
+  line-height: 0;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+}
+.image-annotator-canvas img {
+  max-width: 100%;
+  max-height: 62vh;
+}
+.image-note-area {
+  position: absolute;
+  border: 2px solid #ff2d55;
+  pointer-events: none;
+}
+.image-note-badge {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  color: #fff;
+  background: #ff2d55;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.image-annotator > input {
+  padding: 6px 8px;
+  color: var(--fg);
+  border: 1px solid;
+  border-radius: var(--radius-sm);
+}
+.image-annotator-notes {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 20vh;
+  overflow: auto;
+}
+.image-annotator-notes li {
+  padding: 2px 0;
+}
+.image-annotator-notes li span {
+  overflow-wrap: anywhere;
+}
+.image-annotator-notes button {
+  margin-left: 6px;
+  color: var(--fg-muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
 .chat-image {
   max-width: min(240px, 100%);
   max-height: 180px;
@@ -1257,7 +1399,7 @@
    and monospace, since spacing and quoting matter in a command. A mode, not an
    alert, so no accent colour. */
 .chat-composer.chat-composer-shell {
-  background: var(--task-panel-bg, var(--bg-elevated));
+  background: var(--chat-bg, var(--task-panel-bg, var(--bg-elevated)));
 }
 .chat-composer-shell textarea {
   padding-left: 0;
@@ -1286,4 +1428,90 @@
 }
 .chat-shell-turn[data-status='failed'] .chat-speaker {
   color: var(--error);
+}
+
+/* A quiet conversation: a run of tool calls is only what it produced (tasks it
+   started, files it changed), then a small ⋯ that opens the calls and the
+   narration between them. Nothing here asks for attention. */
+.chat-activity-quiet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.chat-activity-quiet > .chat-review {
+  margin-top: 0;
+}
+.chat-activity-quiet > details {
+  flex-basis: auto;
+}
+.chat-activity-quiet > details[open] {
+  flex-basis: 100%;
+}
+.chat-activity-working,
+.chat-activity-changed,
+.chat-activity-quiet > .chat-activity-outcome {
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.chat-activity-changed {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+/* The agent's narration between calls, kept for whoever opens the ⋯. */
+.chat-activity-narration {
+  margin: 4px 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.chat-activity-more {
+  display: inline-block;
+  list-style: none;
+  cursor: pointer;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-subtle);
+  letter-spacing: 1px;
+}
+.chat-activity-more::-webkit-details-marker {
+  display: none;
+}
+.chat-activity-more:hover {
+  color: var(--fg);
+  background: var(--chat-surface);
+}
+.chat-activity-quiet > details[open] > .chat-activity-more {
+  margin-bottom: 6px;
+}
+
+/* A message the app sent (task reports, a schedule, a fresh session's brief):
+   one muted line, so it reads as context rather than as something the user said. */
+.chat-app-message summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.chat-app-message summary::-webkit-details-marker {
+  display: none;
+}
+.chat-app-message summary:hover {
+  color: var(--fg);
+}
+.chat-app-message details[open] .chat-activity-chevron {
+  transform: rotate(90deg);
+}
+.chat-app-message pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--chat-border);
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-size: 12px;
 }

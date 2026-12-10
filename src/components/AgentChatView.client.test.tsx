@@ -1,4 +1,5 @@
 import { render } from 'solid-js/web';
+import type { ChatStateMessage } from '../../electron/shared/chat-patch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentChatView } from './AgentChatView';
 import type { ChatProps } from './chat/ChatView';
@@ -16,10 +17,11 @@ const mocks = vi.hoisted(() => ({
   openFileInEditor: vi.fn(async () => {}),
   revealItemInDir: vi.fn(async () => {}),
   openCanvasDocument: vi.fn(),
+  rememberFromPrompt: vi.fn(async () => undefined),
   setTaskFocusedPanel: vi.fn(),
   registerFocusFn: vi.fn<(key: string, fn: () => void) => void>(),
   channel: undefined as
-    | { onmessage: ((state: AgentChatState) => void) | null; dispose: () => void }
+    | { onmessage: ((state: ChatStateMessage) => void) | null; dispose: () => void }
     | undefined,
 }));
 vi.mock('../lib/ipc', () => ({
@@ -34,6 +36,7 @@ vi.mock('../lib/ipc', () => ({
   },
 }));
 vi.mock('../store/persistence', () => ({ saveState: mocks.saveState }));
+vi.mock('../store/memory', () => ({ rememberFromPrompt: mocks.rememberFromPrompt }));
 vi.mock('../lib/shell', () => ({
   openFileInEditor: mocks.openFileInEditor,
   revealItemInDir: mocks.revealItemInDir,
@@ -156,6 +159,20 @@ describe('Codex chat view', () => {
     expect(link).toEqual({ taskId: 'task-1', url });
     mocks.channel?.onmessage?.(next);
     expect(printedPrLink()).toBe(link);
+  });
+
+  it('invites Project chat to plan the project and other tasks to change code', async () => {
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    expect((await tick()).empty).toBeUndefined();
+    dispose();
+    mocks.chatProps = undefined;
+
+    const projectChat = { ...task(), id: 'kanban-agent-proj' };
+    dispose = render(
+      () => <AgentChatView task={projectChat} agentId="agent-1" active />,
+      container,
+    );
+    expect((await tick()).empty?.title).toBe('What should this project do next?');
   });
 
   it('routes a Codex shell command to the desktop shell action', async () => {
@@ -447,6 +464,23 @@ describe('Codex chat view', () => {
     await vi.waitFor(() => expect(mocks.chatProps?.disabled).toBe(false));
   });
 
+  it('applies a streamed patch to the conversation it already shows', async () => {
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await tick();
+    const question = { id: 'u', kind: 'user' as const, text: 'Why?' };
+    mocks.channel?.onmessage?.(state({ status: 'working', items: [question] }));
+    mocks.channel?.onmessage?.({
+      patch: true,
+      state: { status: 'working', threadId: 'thread-1', requests: [] },
+      items: [{ id: 'a', kind: 'assistant', text: 'Because' }],
+      itemIds: ['u', 'a'],
+    });
+    expect(mocks.chatProps?.state.items).toEqual([
+      question,
+      { id: 'a', kind: 'assistant', text: 'Because' },
+    ]);
+  });
+
   it('displays the effective permission mode even when the saved preference differs', async () => {
     setStore('agents', 'agent-1', 'def', 'id', 'claude-code');
     setStore('tasks', 'task-1', 'chatPermissionMode', 'plan');
@@ -479,6 +513,55 @@ describe('Codex chat view', () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith(IPC.KillAgent, expect.anything());
   });
 
+  it('resumes a Claude chat on the same session with flags picked from its context menu', async () => {
+    setStore('agents', 'agent-1', 'def', 'id', 'claude-code');
+    setStore('agents', 'agent-1', 'def', 'command', 'claude');
+    setStore('tasks', 'task-1', 'claudeChatSessionId', 'claude-saved');
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await tick();
+    await vi.waitFor(() => expect(mocks.chatProps?.disabled).toBe(false));
+    container
+      .querySelector('.mock-chat')
+      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (button) => button.textContent === 'Resume with flags…',
+    );
+    item?.click();
+    const field = await vi.waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Extra flags"]');
+      expect(input).not.toBeNull();
+      return input as HTMLInputElement;
+    });
+    field.value = '--chrome';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenLastCalledWith(
+        IPC.AgentChat,
+        expect.objectContaining({
+          action: 'start',
+          // The session the chat is running, which the fixture's live state names.
+          threadId: 'thread-1',
+          extraArgs: ['--chrome'],
+        }),
+      ),
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC.AgentChat, {
+      action: 'stop',
+      agentId: 'agent-1',
+    });
+    expect(store.agents['agent-1'].def.extra_args).toEqual(['--chrome']);
+  });
+
+  it('leaves text fields and Codex chats without a selection to their own right-click', async () => {
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await tick();
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    container.querySelector('.mock-chat')?.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
   it('uses Claude labels and its own session id without replacing the Codex conversation', async () => {
     setStore('agents', 'agent-1', 'def', 'id', 'claude-code');
     setStore('agents', 'agent-1', 'def', 'command', 'claude');
@@ -498,6 +581,28 @@ describe('Codex chat view', () => {
     );
     expect(task().claudeChatSessionId).toBe('claude-new');
     expect(task().codexChatThreadId).toBe('saved-thread');
+  });
+
+  it('starts Project chat on its front desk model and with consult; leaves other chats on their own', async () => {
+    setStore('agents', 'agent-1', 'def', 'id', 'claude-code');
+    setStore('agents', 'agent-1', 'def', 'command', 'claude');
+    setStore('agents', 'agent-1', 'def', 'args', ['--model', 'opus', '--effort', 'xhigh']);
+    setStore('tasks', 'kanban-agent-p1', { ...task(), id: 'kanban-agent-p1', projectId: 'p1' });
+    const start = () =>
+      mocks.invoke.mock.calls.find(
+        (call) => call[0] === IPC.AgentChat && (call[1] as { action: string }).action === 'start',
+      )?.[1];
+    dispose = render(
+      () => <AgentChatView task={store.tasks['kanban-agent-p1']} agentId="agent-1" active />,
+      container,
+    );
+    await tick();
+    expect(start()).toMatchObject({ model: 'sonnet', effort: 'low', consultTools: true });
+    dispose();
+    mocks.invoke.mockClear();
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await tick();
+    expect(start()).toMatchObject({ model: undefined, effort: undefined, consultTools: false });
   });
 
   it('remembers a Claude conversation that so far holds only ! commands', async () => {
@@ -668,6 +773,17 @@ describe('Codex chat view', () => {
     setStore('tasks', 'task-1', 'promptDraft', 'Newer typing');
     await mocks.chatProps?.onSend('Older message', []);
     expect(task().promptDraft).toBe('Newer typing');
+  });
+
+  it('hands a message the user sent from the composer to the memory, once it is sent', async () => {
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await tick();
+    mocks.rememberFromPrompt.mockClear();
+    mocks.sendPrompt.mockRejectedValueOnce(new Error('Disconnected'));
+    await expect(mocks.chatProps?.onSend('remember that we use pnpm', [])).rejects.toThrow();
+    expect(mocks.rememberFromPrompt).not.toHaveBeenCalled();
+    await mocks.chatProps?.onSend('remember that we use pnpm', []);
+    expect(mocks.rememberFromPrompt).toHaveBeenCalledWith('task-1', 'remember that we use pnpm');
   });
 
   it('routes model choices and catalog refreshes to the same conversation', async () => {

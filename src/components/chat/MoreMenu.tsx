@@ -15,6 +15,8 @@ interface MenuEntry {
   group?: string;
   /** Makes the entry one of a set of choices; the chosen one shows a check. */
   checked?: boolean;
+  /** With `checked`: an on/off choice of its own, a checkbox, not one of a set. */
+  toggle?: boolean;
 }
 
 export type MenuAction = MenuEntry & { run: () => void; children?: never };
@@ -38,7 +40,13 @@ function MenuButtons(props: {
           </Show>
           <button
             type="button"
-            role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            role={
+              item.checked === undefined
+                ? 'menuitem'
+                : item.toggle
+                  ? 'menuitemcheckbox'
+                  : 'menuitemradio'
+            }
             aria-checked={item.checked}
             title={item.title}
             disabled={item.disabled}
@@ -96,7 +104,7 @@ function MenuList(props: {
   const entries = (panel = menu) =>
     Array.from(
       panel?.querySelectorAll<HTMLButtonElement>(
-        ':is([role="menuitem"], [role="menuitemradio"]):not(:disabled)',
+        ':is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):not(:disabled)',
       ) ?? [],
     );
 

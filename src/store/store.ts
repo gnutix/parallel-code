@@ -19,6 +19,7 @@ export {
   PROJECT_COLORS,
 } from './projects';
 export { removeProjectWithTasks } from './project-cleanup';
+export { dockerImageOf, dockerMountsWorktreeParent, runsInDocker } from './docker-task';
 export { setAutoBabysit } from './pr-auto-babysit';
 export {
   loadAgents,
@@ -206,6 +207,7 @@ export {
   setDockerImage,
   setDockerAvailable,
   setShareDockerAgentAuth,
+  setConsultEnabled,
   setAskCodeProvider,
   setAskCodeModel,
   setAskCodeEffort,
@@ -213,6 +215,7 @@ export {
   setWindowState,
   setPreferUiMode,
   setDisableClaudeUiMode,
+  setShowChatToolCalls,
   setDefaultSkipPermissions,
   setCanvasOwnershipBadges,
   setFinishReview,
@@ -343,7 +346,16 @@ export {
   remoteControlBlocker,
   remoteControlStarted,
   runRemoteControl,
+  bringBackCloudSession,
+  bringBackCloudSessionId,
   cloudHandoffCommand,
+  type CloudHandoffFacts,
+  cloudHandoffPrompt,
+  cloudHandoffPromptFor,
+  commitForCloudHandoff,
+  commitsByDefault,
+  loadCloudHandoffFacts,
+  NewFilesSinceShownError,
   startCloudSession,
 } from './claude-cloud';
 export { answerCardChange, waitingCardChanges } from './card-config';

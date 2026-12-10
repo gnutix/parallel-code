@@ -1,5 +1,7 @@
 import { GitHubIssuesPage } from './components/GitHubIssuesPage';
+import { LibraryPage } from './components/LibraryPage';
 import { KanbanPage } from './components/KanbanPage';
+import { ProjectChatHost } from './components/ProjectChatHost';
 import { TaskBoard } from './components/TaskBoard';
 import { openBesideBoard } from './components/board/TaskStatus';
 import { navigateBoard, navigateBoardTask } from './components/task-board-keys';
@@ -8,6 +10,7 @@ import { TaskCycleList } from './components/TaskCycleList';
 import {
   BoardSidePanelClose,
   BoardSidePanelHandle,
+  ProjectThreadBack,
   boardSidePanelBasis,
   closeSidePanel,
 } from './components/BoardSidePanel';
@@ -18,6 +21,9 @@ import {
   closeBoard,
   projectPageOpen,
 } from './store/project-pages';
+import { boardChatHasFocus, boardChatOpen, closeBoardChat } from './store/board-chat';
+import { closeProjectThread, syncThreadWithActive } from './store/project-thread';
+import { projectThreadId, threadBeside, threadReplacesPage } from './store/project-thread-view';
 import '@xterm/xterm/css/xterm.css';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
@@ -40,6 +46,7 @@ import {
   createSignal,
   createMemo,
   lazy,
+  on,
 } from 'solid-js';
 import { invoke } from './lib/ipc';
 import { IPC } from '../electron/ipc/channels';
@@ -114,6 +121,10 @@ import {
   triggerAction,
 } from './store/store';
 import { toggleGitHubIssues } from './store/github-issues-target';
+import { toggleProjectChat } from './store/project-chat';
+import { startProjectChatOutbox } from './store/project-chat-send';
+import { startProjectChatReports } from './store/project-chat-reports';
+import { startProjectChatKeeper } from './store/project-chat-host';
 import { isGitHubUrl } from './lib/github-url';
 import { isClaudeSessionUrl } from './lib/claude-session-url';
 import { withLinkScheme } from './lib/dropped-link';
@@ -173,6 +184,7 @@ import { startAutoBabysitWatcher } from './store/pr-auto-babysit';
 import { restartApp, startUpdateSubscription } from './store/updates';
 import { isStaleBuildError } from './lib/stale-build';
 import { startRemoteTaskHandlers } from './store/remoteTaskHandler';
+import { startScheduleRunner } from './store/schedules';
 import { startRemoteStatusSync } from './store/remoteStatusSync';
 import { startAgentHookStatusListener } from './store/agentHookStatus';
 import { startAgentBackgroundWorkListener } from './store/agent-background-work';
@@ -286,6 +298,15 @@ function App() {
   const bare = () => !stateLoaded() || welcome();
   // The Visualizations view borrows the workspace while it shows a task beside its page.
   const besideBoard = () => boardSidePanelOpen() && !vizSidePanelOpen();
+  // A task Project chat opened shows to its right, always on the right, as in Claude Projects.
+  const sidePanel = () => besideBoard() || threadBeside();
+  const panelLeft = () => besideBoard() && !threadBeside() && store.boardSidePanelLeft;
+  createEffect(
+    on(
+      () => [projectThreadId(), store.activeTaskId] as [string | null, string | null],
+      syncThreadWithActive,
+    ),
+  );
   let dragCounter = 0;
 
   function closeArena() {
@@ -682,12 +703,16 @@ function App() {
     const stopTurnWatcher = startTurnWatcher();
     const stopKeepWarm = startKeepWarm();
     const stopKanbanAutomation = startKanbanAutomation();
+    const stopProjectChatOutbox = startProjectChatOutbox();
+    const stopProjectChatReports = startProjectChatReports();
+    const stopProjectChatKeeper = startProjectChatKeeper();
     const stopPrChecksSubscription = startPrChecksSubscription();
     const stopPrBabysitWatcher = startPrBabysitWatcher();
     const stopAutoBabysitWatcher = startAutoBabysitWatcher();
     const stopUpdateSubscription = startUpdateSubscription();
     const stopRemoteTaskHandlers = startRemoteTaskHandlers();
     const stopRemoteStatusSync = startRemoteStatusSync();
+    const stopScheduleRunner = startScheduleRunner();
 
     const handlePaste = (e: ClipboardEvent) => {
       if (store.showNewTaskPanel || store.showHelpDialog || store.showSettingsDialog) return;
@@ -784,7 +809,8 @@ function App() {
         Array.from({ length: 9 }, (_, i) => [`jumpToTask:${i + 1}`, () => jumpToTask(i)]),
       ),
       closeShell: (e) => {
-        if (projectPageOpen()) return;
+        // The page's and the Board panel's Project chat is not the active task.
+        if (projectPageOpen() || boardChatHasFocus()) return;
         // Auto-repeat would walk through adjacent terminals or canvas tabs.
         if (e.repeat) return;
         const target = resolvePanelCloseTarget(store);
@@ -794,7 +820,7 @@ function App() {
         else triggerAction(`${target.taskId}:close-canvas-active-tab`);
       },
       closeTask: () => {
-        if (projectPageOpen()) return;
+        if (projectPageOpen() || boardChatHasFocus()) return;
         const id = store.activeTaskId;
         if (!id) return;
         if (store.terminals[id]) {
@@ -841,6 +867,7 @@ function App() {
       },
       toggleBoardView: () => withViewTransition(toggleBoardView),
       toggleGitHubIssues: () => toggleGitHubIssues(),
+      toggleProjectChat: () => toggleProjectChat(),
       openNextAttentionTask: (e) => cycleForward(e),
       openPreviousTask: () => cycleBack(),
       switchDocument: () => {
@@ -892,12 +919,20 @@ function App() {
         // before it. A draft in the side panel handles Escape itself.
         if (boardShown()) {
           if (store.showNewTaskPanel) return;
-          if (store.boardPeek) closeSidePanel();
+          // The Project chat panel over the lanes closes before the board.
+          if (boardChatOpen()) closeBoardChat();
+          else if (store.boardPeek) closeSidePanel();
+          else if (projectThreadId()) closeProjectThread();
           // A plan steps back to its project's running tasks before the board closes.
           else if (store.kanbanProjectId) withViewTransition(showPlanTasks);
           // closeBoard, not a toggle: the update runs a frame later, so a
           // repeated Escape would otherwise reopen the board.
           else withViewTransition(closeBoard);
+          return;
+        }
+        // The task Project chat opened beside the project page closes first.
+        if (projectPageOpen() && projectThreadId()) {
+          closeProjectThread();
           return;
         }
         // Not global, so an Escape typed into the agent terminal still
@@ -954,12 +989,16 @@ function App() {
       stopTurnWatcher();
       stopKeepWarm();
       stopKanbanAutomation();
+      stopProjectChatOutbox();
+      stopProjectChatReports();
+      stopProjectChatKeeper();
       stopPrChecksSubscription();
       stopPrBabysitWatcher();
       stopAutoBabysitWatcher();
       stopUpdateSubscription();
       stopRemoteTaskHandlers();
       stopRemoteStatusSync();
+      stopScheduleRunner();
       stopAgentHookStatusListener();
       stopAgentBackgroundWorkListener();
       stopBackgroundChecks();
@@ -1124,11 +1163,13 @@ function App() {
         <Show when={welcome()}>
           <WelcomeScreen />
         </Show>
+        {/* Renders Project chat into its pane on Plan or the project page, or off screen while kept running. */}
+        <ProjectChatHost />
         {/* Hidden rather than unmounted, so startup sees the workspace it always has. */}
         <main
           style={{ flex: '1', display: bare() ? 'none' : 'flex', overflow: 'hidden' }}
           classList={{
-            'board-panel-left': besideBoard() && store.boardSidePanelLeft,
+            'board-panel-left': panelLeft(),
             'viz-side-open': vizSidePanelOpen(),
           }}
         >
@@ -1146,25 +1187,33 @@ function App() {
           <div
             class="task-workspace"
             classList={{
-              'board-side-panel': besideBoard(),
-              'panel-left': besideBoard() && store.boardSidePanelLeft,
+              'board-side-panel': sidePanel(),
+              'project-thread': threadBeside(),
+              'replaces-page': threadReplacesPage(),
+              'panel-left': panelLeft(),
               'viz-side-panel': vizSidePanelOpen(),
             }}
             style={{
               display:
-                !vizSidePanelOpen() && (projectPageOpen() || boardCoversWorkspace())
+                !threadBeside() &&
+                !vizSidePanelOpen() &&
+                (projectPageOpen() || boardCoversWorkspace())
                   ? 'none'
                   : undefined,
-              'flex-basis': besideBoard() ? boardSidePanelBasis() : undefined,
+              'flex-basis': sidePanel() ? boardSidePanelBasis() : undefined,
             }}
           >
-            <Show when={besideBoard()}>
+            <Show when={sidePanel()}>
               <BoardSidePanelHandle />
-              <BoardSidePanelClose />
+              <BoardSidePanelClose onClose={threadBeside() ? closeProjectThread : undefined} />
+            </Show>
+            <Show when={threadReplacesPage()}>
+              <ProjectThreadBack />
             </Show>
             <TilingLayout />
           </div>
           <GitHubIssuesPage />
+          <LibraryPage />
         </main>
         <Show when={!bare()}>
           <UsageStatusBar />

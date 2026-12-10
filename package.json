@@ -1,6 +1,6 @@
 {
   "name": "parallel-code",
-  "version": "6.0.0",
+  "version": "6.0.1",
   "description": "",
   "author": {
     "name": "Johannes Millan",
@@ -29,6 +29,8 @@
     "format:check": "prettier --check . --cache --cache-location node_modules/.cache/prettier/check-cache",
     "generate:android-looks": "node scripts/generate-android-looks.mjs",
     "check:android-looks": "node scripts/generate-android-looks.mjs --check",
+    "generate:android-icons": "node scripts/generate-android-project-icons.mjs",
+    "check:android-icons": "node scripts/generate-android-project-icons.mjs --check",
     "test": "npm run test:unit && npm run test:client",
     "test:unit": "vitest run",
     "test:client": "vitest run --config vitest.client.config.ts",
@@ -52,7 +54,7 @@
     "enabled": false
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.274",
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@codemirror/commands": "^6.11.0",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.12.4",
@@ -75,13 +77,13 @@
     "d3-zoom": "^3.0.0",
     "dompurify": "^3.5.1",
     "electron-updater": "^6.8.9",
-    "marked": "^17.0.3",
+    "marked": "^18.4.1",
     "mermaid": "^12.2.0",
     "node-pty": "^1.1.0",
     "parse5": "^7.3.0",
     "qrcode": "^1.5.4",
     "sherpa-onnx-node": "2.0.3",
-    "shiki": "^4.0.2",
+    "shiki": "~4.5.0",
     "solid-js": "^1.9.18",
     "three": "^0.187.0",
     "web-push": "^3.6.7",
@@ -134,6 +136,11 @@
     "appId": "com.parallel-code.app",
     "productName": "Parallel Code",
     "afterPack": "./scripts/after-pack.cjs",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeCliInspectArguments": false,
+      "resetAdHocDarwinSignature": true
+    },
     "directories": {
       "buildResources": "build",
       "output": "release"

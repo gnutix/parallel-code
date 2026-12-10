@@ -1,5 +1,6 @@
-import { For, Match, Show, Switch, createEffect, createMemo, on } from 'solid-js';
+import { For, Index, Match, Show, Switch, createEffect, createMemo, on } from 'solid-js';
 import type { ChatItem } from '../../../electron/shared/agent-chat-types';
+import { createChatMarkdown } from './chat-markdown';
 import { DiffStat, DiffView } from './DiffView';
 import { ChevronRightIcon, DiffIcon } from '../icons';
 
@@ -18,6 +19,24 @@ export interface ActivityActions {
   onOpenFile?: (path: string) => void;
   /** Opens the tour the agent published; omitted when this run did not publish it. */
   onOpenTour?: () => void;
+  /** The tasks a run of tool calls started, which its group links to. */
+  threadsIn?: (items: readonly ChatItem[]) => ChatThread[];
+  /**
+   * A run of tool calls shows only its outcome (the tasks it started, files it
+   * changed, a tour), any failed or declined calls, and a quiet ⋯ for the calls themselves.
+   */
+  quiet?: boolean;
+}
+
+/** A task the agent started, shown as a link where the agent started it. */
+export interface ChatThread {
+  taskId: string;
+  name: string;
+  /** Where the task stands, in a word or two. */
+  status: string;
+  /** It waits for the user, so the link may draw the eye. */
+  urgent: boolean;
+  open: () => void;
 }
 
 /** A command line above its output, as a terminal shows it. */
@@ -122,36 +141,91 @@ function totalStats(items: ChatItem[]) {
   );
 }
 
-/** One run of consecutive tool calls, folded into a summary line. */
+/** Files the completed edits in `items` changed. */
+function changedFiles(items: ChatItem[]) {
+  return new Set(
+    items.flatMap((item) =>
+      item.activity?.type === 'files' && item.activity.status === 'completed'
+        ? (item.activity.files ?? [])
+        : [],
+    ),
+  );
+}
+
+/** What the agent said between calls, formatted like its answers but muted. */
+function Narration(props: { item: ChatItem }) {
+  const html = createChatMarkdown(
+    () => props.item.text,
+    () => false,
+  );
+  return (
+    <div
+      data-chat-id={props.item.id}
+      class="chat-markdown chat-activity-narration"
+      // eslint-disable-next-line solid/no-innerhtml -- sanitized by renderChatMarkdown
+      innerHTML={html()}
+    />
+  );
+}
+
+/** The run's calls, and the agent's narration between them. */
+function ActivityItems(props: ActivityActions & { items: ChatItem[] }) {
+  return (
+    <For each={props.items}>
+      {(item) => (
+        <Show when={item.kind === 'tool'} fallback={<Narration item={item} />}>
+          <ActivityRow item={item} onReview={props.onReview} onOpenFile={props.onOpenFile} />
+        </Show>
+      )}
+    </For>
+  );
+}
+
+function OutcomeLinks(props: ActivityActions & { changed: number }) {
+  return (
+    <>
+      <Show when={props.changed > 0 && props.onReview}>
+        <button class="chat-review btn-with-icon" onClick={() => props.onReview?.()}>
+          <DiffIcon size={12} />
+          Review changes ↗
+        </button>
+      </Show>
+      <Show when={props.onOpenTour}>
+        <button class="chat-review" onClick={() => props.onOpenTour?.()}>
+          Open tour ↗
+        </button>
+      </Show>
+    </>
+  );
+}
+
+/** One run of consecutive tool calls, folded into a summary line. A quiet chat's
+ *  run also holds the narration that led into its calls. */
 export function ActivityGroup(props: ActivityActions & { items: ChatItem[] }) {
   let details: HTMLDetailsElement | undefined;
+  const calls = createMemo(() => props.items.filter((item) => item.kind === 'tool'));
   const failures = createMemo(
     () =>
       new Set(
-        props.items.filter((item) => item.activity?.status === 'failed').map((item) => item.id),
+        calls()
+          .filter((item) => item.activity?.status === 'failed')
+          .map((item) => item.id),
       ),
   );
-  const declined = () => props.items.filter((item) => item.activity?.status === 'declined').length;
-  const stopped = () =>
-    props.items.filter((item) => item.activity?.status === 'interrupted').length;
-  const running = () => props.items.findLast((item) => item.activity?.status === 'running');
+  const declined = () => calls().filter((item) => item.activity?.status === 'declined').length;
+  const stopped = () => calls().filter((item) => item.activity?.status === 'interrupted').length;
+  const running = () => calls().findLast((item) => item.activity?.status === 'running');
   const summary = createMemo(() => {
     const readFiles = new Set(
-      props.items.flatMap((item) =>
+      calls().flatMap((item) =>
         item.activity?.type === 'tool' && item.activity.status === 'completed'
           ? (item.activity.files ?? [])
           : [],
       ),
     );
-    const commands = props.items.filter((item) => item.activity?.type === 'command').length;
-    const changed = new Set(
-      props.items.flatMap((item) =>
-        item.activity?.type === 'files' && item.activity.status === 'completed'
-          ? (item.activity.files ?? [])
-          : [],
-      ),
-    );
-    const count = props.items.length;
+    const commands = calls().filter((item) => item.activity?.type === 'command').length;
+    const changed = changedFiles(calls());
+    const count = calls().length;
     const parts = [
       readFiles.size
         ? `${readFiles.size} ${readFiles.size === 1 ? 'file' : 'files'} inspected`
@@ -159,7 +233,7 @@ export function ActivityGroup(props: ActivityActions & { items: ChatItem[] }) {
       commands ? `${commands} ${commands === 1 ? 'command' : 'commands'}` : '',
       changed.size ? `${changed.size} ${changed.size === 1 ? 'file' : 'files'} changed` : '',
     ].filter(Boolean);
-    const other = props.items.filter((item) => {
+    const other = calls().filter((item) => {
       const activity = item.activity;
       return (
         activity?.type !== 'command' &&
@@ -179,54 +253,115 @@ export function ActivityGroup(props: ActivityActions & { items: ChatItem[] }) {
       if (details && [...ids].some((id) => !previous?.has(id))) details.open = true;
     }),
   );
+  const threads = () => props.threadsIn?.(props.items) ?? [];
   // Keep successful work compact; the reader opens details or uses Review changes.
-  // Failures still open automatically so actionable errors cannot disappear.
+  // Failures open automatically so actionable errors cannot disappear. A quiet
+  // chat names them beside its ⋯ instead: agents retry failed calls routinely.
   return (
-    <div class="chat-activity-group">
-      <details ref={details}>
-        <summary
-          class="chat-activity-summary"
-          data-status={failures().size ? 'failed' : running() ? 'running' : 'completed'}
+    <Show when={!props.quiet} fallback={<QuietGroup {...props} threads={threads()} />}>
+      <div class="chat-activity-group">
+        <details ref={details}>
+          <summary
+            class="chat-activity-summary"
+            data-status={failures().size ? 'failed' : running() ? 'running' : 'completed'}
+          >
+            <span class="chat-activity-chevron" aria-hidden="true">
+              <ChevronRightIcon size={14} />
+            </span>
+            <span class="chat-activity-label">{summary().text}</span>
+            <Show when={stats()}>{(total) => <DiffStat {...total()} />}</Show>
+            <Show when={failures().size}>
+              <strong>{failures().size} failed</strong>
+            </Show>
+            <Show when={declined()}>
+              <span class="chat-activity-outcome">{declined()} declined</span>
+            </Show>
+            <Show when={stopped()}>
+              <span class="chat-activity-outcome">{stopped()} stopped</span>
+            </Show>
+            <Show when={running()}>
+              {(item) => (
+                <span class="chat-current-operation" title={item().activity?.label}>
+                  Running · {item().activity?.label || 'Tool activity'}
+                </span>
+              )}
+            </Show>
+          </summary>
+          <ActivityItems {...props} />
+        </details>
+        <OutcomeLinks {...props} changed={summary().changed} />
+        <ThreadLinks threads={threads()} />
+      </div>
+    </Show>
+  );
+}
+
+function ThreadLinks(props: { threads: ChatThread[] }) {
+  return (
+    // Index: a status change rebuilds the list's objects, but keeps each button.
+    <Index each={props.threads}>
+      {(thread) => (
+        <button
+          class="chat-review chat-thread"
+          data-urgent={thread().urgent ? '' : undefined}
+          title={`Open the task ${thread().name}`}
+          onClick={() => thread().open()}
         >
-          <span class="chat-activity-chevron" aria-hidden="true">
-            <ChevronRightIcon size={14} />
-          </span>
-          <span class="chat-activity-label">{summary().text}</span>
+          ↳ <span class="chat-thread-name">{thread().name}</span>
+          <span class="chat-thread-status">· {thread().status}</span>
+        </button>
+      )}
+    </Index>
+  );
+}
+
+/**
+ * A run of tool calls in a quiet conversation: what it produced, and a ⋯ that
+ * opens the calls for whoever wants to see how the agent got there.
+ */
+function QuietGroup(props: ActivityActions & { items: ChatItem[]; threads: ChatThread[] }) {
+  const calls = createMemo(() => props.items.filter((item) => item.kind === 'tool'));
+  const count = () => calls().length;
+  const running = () => calls().findLast((item) => item.activity?.status === 'running');
+  const changed = createMemo(() => changedFiles(calls()).size);
+  const outcomes = createMemo(() =>
+    (['failed', 'declined', 'interrupted'] as const)
+      .map((status) => {
+        const n = calls().filter((item) => item.activity?.status === status).length;
+        return n ? `${n} ${status === 'interrupted' ? 'stopped' : status}` : '';
+      })
+      .filter(Boolean),
+  );
+  const stats = createMemo(() => totalStats(calls()));
+  return (
+    <div class="chat-activity-group chat-activity-quiet">
+      <ThreadLinks threads={props.threads} />
+      <Show when={changed()}>
+        <span class="chat-activity-changed">
+          {changed()} {changed() === 1 ? 'file' : 'files'} changed
           <Show when={stats()}>{(total) => <DiffStat {...total()} />}</Show>
-          <Show when={failures().size}>
-            <strong>{failures().size} failed</strong>
-          </Show>
-          <Show when={declined()}>
-            <span class="chat-activity-outcome">{declined()} declined</span>
-          </Show>
-          <Show when={stopped()}>
-            <span class="chat-activity-outcome">{stopped()} stopped</span>
-          </Show>
-          <Show when={running()}>
-            {(item) => (
-              <span class="chat-current-operation" title={item().activity?.label}>
-                Running · {item().activity?.label || 'Tool activity'}
-              </span>
-            )}
-          </Show>
+        </span>
+      </Show>
+      <For each={outcomes()}>{(text) => <span class="chat-activity-outcome">{text}</span>}</For>
+      <OutcomeLinks {...props} changed={changed()} />
+      {/* Real ongoing work says so, muted; the call's name is on hover. */}
+      <Show when={running()}>
+        {(item) => (
+          <span class="chat-activity-working" title={item().activity?.label}>
+            Working…
+          </span>
+        )}
+      </Show>
+      <details>
+        <summary
+          class="chat-activity-more"
+          aria-label={`Show ${count()} ${count() === 1 ? 'operation' : 'operations'}`}
+          title={`Show ${count()} ${count() === 1 ? 'operation' : 'operations'}`}
+        >
+          ⋯
         </summary>
-        <For each={props.items}>
-          {(item) => (
-            <ActivityRow item={item} onReview={props.onReview} onOpenFile={props.onOpenFile} />
-          )}
-        </For>
+        <ActivityItems {...props} />
       </details>
-      <Show when={summary().changed > 0 && props.onReview}>
-        <button class="chat-review btn-with-icon" onClick={() => props.onReview?.()}>
-          <DiffIcon size={12} />
-          Review changes ↗
-        </button>
-      </Show>
-      <Show when={props.onOpenTour}>
-        <button class="chat-review" onClick={() => props.onOpenTour?.()}>
-          Open tour ↗
-        </button>
-      </Show>
     </div>
   );
 }

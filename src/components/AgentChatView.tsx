@@ -1,5 +1,12 @@
 import { Show, batch, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
-import { reconcile } from 'solid-js/store';
+import {
+  applyChatStatePatch,
+  isChatStatePatch,
+  type ChatStateMessage,
+} from '../../electron/shared/chat-patch';
+import { frontDeskFor } from '../store/project-chat-models';
+import { isKanbanAgentTaskId } from '../documents/task-id';
+import { reconcile, unwrap } from 'solid-js/store';
 import { Channel, invoke } from '../lib/ipc';
 import { IPC } from '../../electron/ipc/channels';
 import {
@@ -7,9 +14,11 @@ import {
   type ChatPermissionMode,
 } from '../../electron/shared/agent-chat-types';
 import { store, setStore } from '../store/core';
+import { setShowChatToolCalls } from '../store/ui';
 import { noteAgentPrUrl } from '../store/printed-pr-links';
 import { agentChatProvider } from '../store/agent-chat';
 import { saveState } from '../store/persistence';
+import { rememberFromPrompt } from '../store/memory';
 import {
   sendPrompt,
   setTaskPromptDraft,
@@ -27,7 +36,11 @@ import { openCanvasDocument } from '../store/canvas';
 import { isMarkdownPath } from '../lib/canvas-tabs';
 import { isImagePath } from '../../electron/shared/image-file';
 import { ChatView, type ChatActions, type ChatProps } from './chat/ChatView';
+import { chatThreadsIn } from './agent-chat-threads';
 import { SyncIcon } from './icons';
+import { TerminalSelectionMenu, type TerminalLinkAction } from './TerminalSelectionMenu';
+import { createResumeWithFlags } from './resume-with-flags';
+import { setAgentExtraArgs } from '../store/agents';
 import { createImageViewer } from './ImageViewer';
 import type { ChangedFile } from '../ipc/types';
 import { getTaskDiffBaseBranch } from '../lib/load-task-diff';
@@ -35,6 +48,13 @@ import './AgentChatView.css';
 
 // Reopening a pane reattaches to its agent, including a first prompt still in flight.
 const initialPromptReceipts = new Map<string, Promise<void>>();
+
+// Project chat plans and delegates rather than editing code itself, so the
+// generic "describe a change" invitation would point people the wrong way.
+const PROJECT_CHAT_EMPTY = {
+  title: 'What should this project do next?',
+  text: 'Describe a goal to plan it on the board, ask it to start tasks, or ask how running tasks are going.',
+};
 
 export function AgentChatView(props: {
   task: Task;
@@ -58,9 +78,14 @@ export function AgentChatView(props: {
   let root: HTMLDivElement | undefined;
   let disposed = false;
   const [connecting, setConnecting] = createSignal<'starting' | 'sending-initial'>();
-  const channel = new Channel<AgentChatState>();
-  channel.onmessage = (next) => {
+  const channel = new Channel<ChatStateMessage>();
+  channel.onmessage = (message) => {
     if (disposed || !store.agents[props.agentId]) return;
+    const next = isChatStatePatch(message)
+      ? applyChatStatePatch(unwrap(store.agents[props.agentId]?.chatState), message)
+      : message;
+    // A patch on a state this view no longer has: the backend's next full state repairs it.
+    if (!next) return;
     batch(() => {
       if (next.printedPrUrl) noteAgentPrUrl(props.agentId, props.task.id, next.printedPrUrl);
       // A `!` command starts a conversation as surely as a message does.
@@ -124,6 +149,8 @@ export function AgentChatView(props: {
       }
       const agent = store.agents[props.agentId];
       if (!agent) return;
+      // Project chat's front desk; other chats keep starting on the CLI's own model.
+      const frontDesk = frontDeskFor(props.task, agent.def);
       const result = await invoke<{ canvasTools?: boolean } | undefined>(IPC.AgentChat, {
         action: 'start',
         provider: provider(),
@@ -136,7 +163,13 @@ export function AgentChatView(props: {
         threadId: props.task[sessionKey()],
         skipPermissions: props.task.skipPermissions,
         permissionMode: props.task.chatPermissionMode,
+        model: frontDesk?.model || undefined,
+        effort: frontDesk?.effort || undefined,
+        // Flags such as --chrome from "Resume with flags…"; Codex's app-server takes none.
+        extraArgs: provider() === 'claude' ? agent.def.extra_args : undefined,
         channelId: channel.id,
+        // As for the terminal: lists the tools; each consult checks the setting when it starts.
+        consultTools: store.consultEnabled || isKanbanAgentTaskId(props.task.id),
       });
       if (disposed || !store.agents[props.agentId]) return;
       setStore('agents', props.agentId, 'canvasTools', result?.canvasTools === true);
@@ -170,6 +203,36 @@ export function AgentChatView(props: {
     } finally {
       setConnecting(undefined);
     }
+  }
+  // Flags only apply when the CLI starts, so restart the session on the same thread.
+  const resumeWithFlags = createResumeWithFlags(
+    () => props.agentId,
+    (agentId, flags) => {
+      setAgentExtraArgs(agentId, flags);
+      void saveState();
+      void connect(true, state()?.threadId ?? props.task[sessionKey()]);
+    },
+  );
+  const paneActions = (): TerminalLinkAction[] =>
+    provider() === 'claude'
+      ? [
+          {
+            label: 'Resume with flags…',
+            icon: () => <SyncIcon size={14} />,
+            title: 'Restart this chat and continue its conversation with extra CLI flags.',
+            disabled: !!connecting(),
+            run: resumeWithFlags.open,
+          },
+        ]
+      : [];
+  const [menu, setMenu] = createSignal<{ x: number; y: number; text: string }>();
+  function openMenu(event: MouseEvent) {
+    // Text fields keep the platform's own editing menu.
+    if ((event.target as Element).closest('textarea, input, [contenteditable="true"]')) return;
+    const text = window.getSelection()?.toString() ?? '';
+    if (!text && !paneActions().length) return;
+    event.preventDefault();
+    setMenu({ x: event.clientX, y: event.clientY, text });
   }
   async function selectPermissionMode(mode: ChatPermissionMode) {
     setError('');
@@ -297,6 +360,8 @@ export function AgentChatView(props: {
     onSend: async (text, images) => {
       await sendPrompt(props.task.id, props.agentId, text, { images });
       if (props.task.initialPrompt) clearInitialPrompt(props.task.id);
+      // Sent by hand from the composer: "remember that…" also saves a note.
+      void rememberFromPrompt(props.task.id, text);
     },
     onStop: () => invoke(IPC.AgentChat, { action: 'interrupt', agentId: props.agentId }),
     onRespond: (request, decision, answers) =>
@@ -368,9 +433,18 @@ export function AgentChatView(props: {
     }
   });
   return (
-    <div ref={root} class="codex-chat" role="region" aria-label={`${agentName()} conversation`}>
+    <div
+      ref={root}
+      class="codex-chat"
+      role="region"
+      aria-label={`${agentName()} conversation`}
+      onContextMenu={openMenu}
+    >
       <Show when={state()?.permissionNote}>
         <p class="codex-chat-note">{state()?.permissionNote}</p>
+      </Show>
+      <Show when={state()?.flagsNote}>
+        <p class="codex-chat-note">{state()?.flagsNote}</p>
       </Show>
       <div class="codex-chat-island">
         <Show when={state()}>
@@ -378,11 +452,16 @@ export function AgentChatView(props: {
             <ChatView
               {...callbacks}
               hideToolbar
+              empty={isKanbanAgentTaskId(props.task.id) ? PROJECT_CHAT_EMPTY : undefined}
               onNewChat={() => void connect(true)}
               history={history()}
               onReview={props.onReview ? reviewFile : undefined}
               // The published tour is runtime state; after a restart there is none to open.
               onOpenTour={props.task.agentTour ? props.onOpenTour : undefined}
+              threadsIn={(items) => chatThreadsIn(props.task.id, items)}
+              // Tool calls are how the agent got there; most readers want the outcome.
+              quiet={!store.showChatToolCalls}
+              onQuiet={(quiet) => setShowChatToolCalls(!quiet)}
               permissionMode={current().permissionMode ?? props.task.chatPermissionMode}
               permissionsDisabled={props.task.skipPermissions}
               onPermissionMode={provider() === 'claude' ? selectPermissionMode : undefined}
@@ -416,6 +495,23 @@ export function AgentChatView(props: {
         </div>
       </Show>
       {imageViewer.view()}
+      <Show when={menu()}>
+        {(at) => (
+          <TerminalSelectionMenu
+            x={at().x}
+            y={at().y}
+            text={at().text}
+            label="Chat actions"
+            recipients={[]}
+            paneActions={paneActions()}
+            onClose={(restoreFocus) => {
+              setMenu(undefined);
+              if (restoreFocus !== false) focusUnlessBusy();
+            }}
+          />
+        )}
+      </Show>
+      <resumeWithFlags.Dialog />
     </div>
   );
 }

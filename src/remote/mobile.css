@@ -710,6 +710,12 @@ textarea.mobile-input {
   user-select: text;
   -webkit-user-select: text;
 }
+/* Over the empty terminal, so the screen keeps its layout when Project chat starts. */
+.mobile-project-chat-offline {
+  position: absolute;
+  inset: 0;
+  padding-inline: 24px;
+}
 .mobile-output-actions {
   position: absolute;
   bottom: 12px;
@@ -1202,6 +1208,10 @@ textarea.mobile-input {
 .mobile-chat .chat-ui .chat-composer :is(.chat-send, .chat-stop) {
   width: 44px;
   height: 44px;
+}
+/* Wrapped code reaches the right edge; the always-shown copy button must not cover it. */
+.mobile-chat .chat-ui .chat-markdown.plan-markdown pre {
+  padding-right: 56px;
 }
 .mobile-chat
   .chat-ui

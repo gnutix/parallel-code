@@ -23,6 +23,7 @@ import {
   clearInitialPrompt,
   clearPrefillPrompt,
   getProject,
+  cleansUpOnMerge,
   setTaskFocusedPanel,
   recordTaskFocusedPanel,
   clearPendingAction,
@@ -1412,7 +1413,7 @@ function TaskPanelBody(props: TaskPanelProps) {
           initialCleanup={
             props.task.externalWorktree
               ? false
-              : finishCloses() || (getProject(props.task.projectId)?.deleteBranchOnClose ?? true)
+              : finishCloses() || cleansUpOnMerge(props.task.projectId)
           }
           tour={tour}
           onTourClick={openOrGenerateTour}

@@ -19,7 +19,9 @@ import {
   boardShown,
   boardSidePanelOpen,
   closeBoard,
+  documentFocused,
   projectPageOpen,
+  sidebarShown,
 } from './store/project-pages';
 import { boardChatHasFocus, boardChatOpen, closeBoardChat } from './store/board-chat';
 import { closeProjectThread, syncThreadWithActive } from './store/project-thread';
@@ -154,16 +156,19 @@ import { isMac } from './lib/platform';
 import { createCtrlWheelZoomHandler } from './lib/wheelZoom';
 import { redrawAllTerminals } from './lib/terminalFitManager';
 import { withViewTransition } from './lib/viewTransition';
+import { isOnDocumentFrame } from './lib/document-frame';
 import { isDocumentAgentTaskId } from './documents/agent-task';
 import { isHiddenAgentTaskId } from './documents/task-id';
 import {
   closeDocumentReview,
   closeDocumentWorkspace,
+  documentStore,
   inlineReview,
   initDocumentListeners,
   setDocumentComposerDraft,
   setDocumentSelection,
 } from './documents/store';
+import { startTransientQuickEdits } from './documents/transient-quick-edit';
 import {
   closeTopCompareForm,
   dismissPinnedBubbles,
@@ -308,6 +313,7 @@ function App() {
     ),
   );
   let dragCounter = 0;
+  let pressedOnFrame = false;
 
   function closeArena() {
     void resetForNewMatch();
@@ -552,6 +558,7 @@ function App() {
       setStateRestored(isStateLoaded());
       setStateLoaded(true);
     }
+    const stopTransientQuickEdits = startTransientQuickEdits();
     const themesLoaded = await loadCustomThemes();
     // Only unlock slot-ID sanitization when the IPC call succeeded. On failure
     // customThemes remains {} and we must not null out the user's persisted selections.
@@ -894,15 +901,23 @@ function App() {
           // proposal review, left undecided (its open refine form first).
           // Then the composer, up with a passage or with a draft opened from
           // the toolbar or a note. Escape never closes the workspace itself: it is a full
-          // view, and a stray press would throw away the reading position.
+          // view, and a stray press would throw away the reading position. With
+          // nothing left to put away, it leaves document focus, as it closes a
+          // dialog; the workspace stays open where it was.
           if (dismissPinnedBubbles()) return;
           if (stepOutOfDocumentTour()) return;
           if (inlineReview()) {
             if (!closeTopCompareForm()) closeDocumentReview();
             return;
           }
-          setDocumentSelection(null);
-          setDocumentComposerDraft(null);
+          if (documentStore.selection || documentStore.composerDraft) {
+            setDocumentSelection(null);
+            setDocumentComposerDraft(null);
+            return;
+          }
+          if (documentFocused()) {
+            withViewTransition(() => toggleFocusMode(false), workspaceViewTransitionTypes('tiles'));
+          }
           return;
         }
         if (store.showHelpDialog) {
@@ -1005,6 +1020,7 @@ function App() {
       stopPreviousTaskTracker();
       stopTaskVisitTracker();
       stopDocumentListeners();
+      stopTransientQuickEdits();
       stopWindowVisibilityTracking();
       offPlanContent();
       unlistenFocusChanged?.();
@@ -1173,7 +1189,7 @@ function App() {
             'viz-side-open': vizSidePanelOpen(),
           }}
         >
-          <Show when={store.sidebarVisible}>
+          <Show when={sidebarShown()}>
             <Sidebar />
           </Show>
           <Show when={boardShown()}>
@@ -1192,6 +1208,24 @@ function App() {
               'replaces-page': threadReplacesPage(),
               'panel-left': panelLeft(),
               'viz-side-panel': vizSidePanelOpen(),
+              'document-focus': documentFocused(),
+            }}
+            // Clicking the dimmed frame around a focused document leaves focus,
+            // as clicking outside a dialog does; a drag that ends there does not.
+            onMouseDown={(e) => {
+              pressedOnFrame = isOnDocumentFrame(e.currentTarget, e.target);
+            }}
+            onClick={(e) => {
+              if (
+                !documentFocused() ||
+                !pressedOnFrame ||
+                !isOnDocumentFrame(e.currentTarget, e.target)
+              )
+                return;
+              withViewTransition(
+                () => toggleFocusMode(false),
+                workspaceViewTransitionTypes('tiles'),
+              );
             }}
             style={{
               display:

@@ -47,7 +47,17 @@ the document.
    same file again picks up its history. Quick edits are also reachable from
    a task's canvas: the document button beside _Open in the default editor_ opens the file
    as one, and so does **Edit as document** when you right-click a Markdown or HTML path
-   printed in a task's agent or shell terminal. The header marks a quick edit with a neutral **Quick edit** chip; the
+   printed in a task's agent or shell terminal. Clicking a Markdown or HTML path in a task's
+   terminal or card opens it the same way, in place of the read-only Markdown dialog (which
+   remains for when document workspaces are off). Cmd/Ctrl+click does the same, also for a
+   file the task changed, whose diff stays under **Open in changes** in the link's menu;
+   generated `.tour.md` files keep the read-only dialog. A quick edit opened from a task like this
+   is not listed in the sidebar. Leaving it writes the last edit to the original and deletes
+   the copy, unless the copy holds comments, proposals, tour notes, a version saved with
+   **Save version**, or a conversation with its agent; such a quick edit is kept and listed in
+   the sidebar from then on. Until then its header chip reads **Temporary · Keep**; clicking it
+   keeps the quick edit without any of that. A file whose copy already exists from an earlier quick edit opens
+   listed, so its history is never deleted. One left open when the app quit is settled at the next start. The header marks a quick edit with a neutral **Quick edit · Move** chip; the
    open-in-editor and file-manager buttons point at the original. Click the chip to **Move
    to its own project**: the document is copied into a folder you pick (not inside a
    repository, not a folder of code, and not over an existing file), that folder becomes
@@ -67,8 +77,10 @@ the document.
    Selecting another
    task leaves it open; the title-bar switcher and task navigation shortcuts include it.
    One document workspace can be open at a time; selecting another document project
-   replaces the project in that panel. The header’s focus button shows the document at
-   full width. Click it again to return to tiling. **History** shows the document’s
+   replaces the project in that panel. The header’s focus button shows the document like a
+   large dialog: the sidebar steps aside and a dimmed frame surrounds it. Click it again,
+   click the frame or press Esc to return to tiling; Esc first puts away an open note,
+   tour, review, selection or draft. **History** shows the document’s
    versions, and **Back to document** returns to the reader.
    Click the filename to open the document switcher. It has a filter
    field (focused), your most recent files (up to five, remembered per project, the open
@@ -177,7 +189,9 @@ the document.
    Enter (Shift+Enter for a new line), like Rewrite, saves the question and asks the agent (a picker appears when more than
    one is installed). The **Comments**
    tab lists the current document's comments, with passage quotes and a Show resolved
-   filter; clicking an entry returns to its passage. The bubble has no title bar: its icon
+   filter; clicking an entry returns to its passage. **Send to agent** there hands every
+   open comment and question on the document, each with its passage, to the Agent tab in
+   one message; they stay open until you resolve them. The bubble has no title bar: its icon
    buttons (Edit, Resolve, **Rewrite from this**,
    Delete) sit beside the text. Edit opens an explicit editor with Save and Cancel; failed
    saves retain the text. Comments remain in margin markers, available by hover, keyboard

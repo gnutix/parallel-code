@@ -5,10 +5,11 @@ import { isTaskPromptInputShown } from './prompt-input-visibility';
 import { openPanelOrder, setActiveTask } from './navigation';
 import { showNotification } from './notification';
 import { computeSidebarTaskOrder } from './sidebar-order';
+import { sidebarProjects } from './projects';
 import { isTaskBackgrounded } from './background-tasks';
 import { uncollapseTask } from './tasks';
 import { isTaskCanvasVisible } from '../lib/canvas-tabs';
-import { boardShown, boardSidePanelOpen, towardBoard } from './project-pages';
+import { boardShown, boardSidePanelOpen, sidebarShown, towardBoard } from './project-pages';
 import type { PendingAction, SettingsTab } from './types';
 import { getTaskShellLayout } from './shell-layout';
 import { shellColumns } from '../lib/shellLayout';
@@ -310,7 +311,9 @@ export function navigateRow(direction: 'up' | 'down'): void {
   }
 
   if (store.sidebarFocused) {
-    const { projects, sidebarFocusedProjectId, sidebarFocusedTaskId } = store;
+    // Only the rows the sidebar shows: hidden quick edits are not reachable.
+    const projects = sidebarProjects();
+    const { sidebarFocusedProjectId, sidebarFocusedTaskId } = store;
     const allTasks = computeSidebarTaskOrder();
     // When the Projects section is collapsed, hidden items aren't a navigable
     // axis — ↑/↓ stays in task mode regardless of any leftover project focus.
@@ -440,7 +443,7 @@ export function navigateColumn(direction: 'left' | 'right'): void {
       const lastTaskId = travelOrder().at(-1);
       if (lastTaskId) {
         focusTaskPanel(lastTaskId, getTaskFocusedPanel(lastTaskId));
-      } else if (store.sidebarVisible) {
+      } else if (sidebarShown()) {
         focusSidebar();
       }
     }
@@ -459,7 +462,7 @@ export function navigateColumn(direction: 'left' | 'right'): void {
       if (lastTaskId) {
         setActiveTask(lastTaskId);
         setTaskFocusedPanel(lastTaskId, getTaskFocusedPanel(lastTaskId));
-      } else if (store.sidebarVisible) {
+      } else if (sidebarShown()) {
         focusSidebar();
       }
     }
@@ -554,7 +557,7 @@ export function navigateColumn(direction: 'left' | 'right'): void {
 
   if (direction === 'left') {
     if (taskIdx === 0) {
-      if (store.sidebarVisible) focusSidebar();
+      if (sidebarShown()) focusSidebar();
       return;
     }
     const prevTaskId = taskOrder[taskIdx - 1];

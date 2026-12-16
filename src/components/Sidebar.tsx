@@ -3,14 +3,7 @@ import { TaskProjectFilter } from './TaskProjectFilter';
 import { createProjectFilterTransition } from '../lib/projectFilterTransition';
 import { createSignal, createEffect, createMemo, onMount, onCleanup, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
-import {
-  BotIcon,
-  ChevronDownAltIcon,
-  ClockIcon,
-  DocumentIcon,
-  FolderIcon,
-  PlusLargeIcon,
-} from './icons';
+import { BotIcon, ChevronDownAltIcon, ClockIcon, FolderIcon, PlusLargeIcon } from './icons';
 import { createTaskContextMenu } from './task-context-menu';
 import { errMessage } from '../lib/log';
 import {
@@ -58,6 +51,7 @@ import { SidebarFooter } from './SidebarFooter';
 import { ArchivedChildrenGroup } from './ArchivedChildrenGroup';
 import { IconButton } from './IconButton';
 import { StatusDot, getDotTooltip } from './StatusDot';
+import { DocStatusGlyph, heldDocState } from './DocStatusGlyph';
 import { ProjectSwatch } from './ProjectSwatch';
 import { theme } from '../lib/theme';
 import { sf } from '../lib/fontScale';
@@ -86,7 +80,6 @@ const PROJECTS_LIST_DENSE_MAX_HEIGHT = 'min(24vh, 180px)';
 const DENSE_SIDEBAR_LIST_THRESHOLD = 4;
 
 function getAttentionColor(attention: TaskAttentionState): string | null {
-  if (attention === 'active') return theme.accent;
   if (attention === 'needs_input') return theme.warning;
   if (attention === 'error') return theme.error;
   if (attention === 'review') return theme.review;
@@ -106,9 +99,16 @@ function getOffscreenAttentionInfo(taskId: string): OffscreenAttentionInfo | nul
   const visibility = getTaskViewportVisibility(taskId);
   if (!visibility || visibility === 'visible') return null;
   const attention = getTaskAttentionState(taskId);
-  // `shell_busy` joins the quiet states: a terminal running off-screen is not a
-  // reason to pull the eye back to it.
-  if (attention === 'idle' || attention === 'ready' || attention === 'shell_busy') return null;
+  // `active` and `shell_busy` join the quiet states: an agent or terminal working
+  // off-screen is normal progress, not a reason to pull the eye back to it.
+  if (
+    attention === 'idle' ||
+    attention === 'ready' ||
+    attention === 'active' ||
+    attention === 'shell_busy'
+  ) {
+    return null;
+  }
   const color = getAttentionColor(attention) ?? theme.accent;
   const side = visibility === 'offscreen-left' ? 'left' : 'right';
   const prefix = visibility === 'offscreen-left' ? '←' : '→';
@@ -287,8 +287,7 @@ function isTaskQuiet(taskId: string): boolean {
   const ci = getCiGlyphState(taskLeadWatchId(taskId));
   if (ci && (ci.state === 'failed' || ci.failing > 0)) return false;
   if (hasTrayEntry(taskId) || isTaskUnread(taskId)) return false;
-  // A working agent scrolled off-screen gets an accent tint; a dimmed name would contradict it.
-  return getOffscreenAttentionInfo(taskId) === null;
+  return true;
 }
 
 export function TaskRowShell(props: {
@@ -744,11 +743,9 @@ export function Sidebar() {
                       title={
                         isProjectMissing(project.id)
                           ? `Folder not found: ${abbreviateHomePath(project.path)}`
-                          : project.quickEditSource
-                            ? `Quick edit: ${abbreviateHomePath(project.quickEditSource)}`
-                            : isDocumentProject(project)
-                              ? `Document workspace: ${project.documentPath} (${abbreviateHomePath(project.path)})`
-                              : abbreviateHomePath(project.path)
+                          : isDocumentProject(project)
+                            ? `Document workspace: ${project.documentPath} (${abbreviateHomePath(project.path)})`
+                            : abbreviateHomePath(project.path)
                       }
                       style={{
                         display: 'flex',
@@ -766,13 +763,17 @@ export function Sidebar() {
                       }}
                     >
                       <Show
-                        when={isDocumentProject(project) && !project.icon}
+                        when={
+                          isDocumentProject(project) &&
+                          // A custom icon gives way while the document works or waits on you.
+                          (!project.icon || !['none', 'idle'].includes(heldDocState(project.id)))
+                        }
                         fallback={
                           <ProjectSwatch color={project.color} icon={project.icon} size={8} />
                         }
                       >
                         <span style={{ color: project.color, display: 'flex', 'flex-shrink': '0' }}>
-                          <DocumentIcon size={12} />
+                          <DocStatusGlyph state={heldDocState(project.id)} />
                         </span>
                       </Show>
                       <span

@@ -1,17 +1,24 @@
 import './TaskSuggestionCards.css';
 import { createSignal, Show } from 'solid-js';
 import { store } from '../store/core';
-import { finishRequest, finishRuntime, finishView } from '../store/finish-request-state';
+import {
+  finishRequest,
+  finishRuntime,
+  finishView,
+  type FinishView,
+} from '../store/finish-request-state';
 import { dismissFinishRequest, setFinishAutoMerge } from '../store/finish-requests';
 import { setPendingAction } from '../store/focus';
+import { isLandedTaskState } from '../store/landing';
 import { showNotification } from '../store/notification';
-import { taskPrUrl } from '../store/task-prs';
+import { taskPrUrl, taskPrs } from '../store/task-prs';
 import { sendPrompt } from '../store/tasks';
 import type { Task } from '../store/types';
 import { buildMergeConflictPrompt } from '../lib/github-prompts';
 import { errMessage } from '../lib/log';
 import { parseGitHubUrl } from '../lib/github-url';
 import { mergeFinishRequest } from './finish-request-merge';
+import { oneClickPrStep } from './one-click-pr';
 
 /** Asks the agent to clear the conflicts that stopped the merge, then to ask again. */
 function conflictPrompt(task: Task, note: string | undefined, prUrl: string | undefined): string {
@@ -24,6 +31,17 @@ function conflictPrompt(task: Task, note: string | undefined, prUrl: string | un
   const base = task.baseBranch ?? 'the base branch';
   return `${why} Rebase this branch on ${base}, resolve the conflicts, run the checks, and commit. ${again}`;
 }
+
+/** The card's heading: where the request stands, so a blocked one never reads as ready. */
+const HEADINGS: Record<FinishView['kind'], string> = {
+  ready: 'Ready to merge',
+  waiting: 'Waiting to merge',
+  blocked: 'Needs your decision',
+  failed: 'Checks failed',
+  stale: 'Out of date',
+  merging: 'Merging',
+  merged: 'Merged',
+};
 
 const issues = (numbers: readonly number[]) => numbers.map((n) => `#${n}`).join(', ');
 
@@ -64,6 +82,10 @@ export function FinishRequestCard(props: { task: Task }) {
     if (view()?.confirming) return ' · confirming before merging, as you asked';
     return ' · merges by itself once ready, as you asked';
   };
+  // A stopped or queued merge leaves a note (which says which); the request's own state would read as ready.
+  const heading = () => (runtime().note ? 'Not merged yet' : HEADINGS[view()?.kind ?? 'ready']);
+  // Says what the Open Finish button leads to; a conflict's note and button already do.
+  const next = () => (needsDialog() && !conflicted() ? (view()?.next ?? '') : '');
   const [asking, setAsking] = createSignal(false);
   // The agent rebases and asks again; its new commit turns this request stale.
   const askAgent = async () => {
@@ -81,6 +103,17 @@ export function FinishRequestCard(props: { task: Task }) {
       setAsking(false);
     }
   };
+  // A review route besides merging; gone once the task has a PR, which the merge then goes through.
+  const canCreatePr = () =>
+    props.task.gitIsolation === 'worktree' &&
+    !isLandedTaskState(props.task.landingState) &&
+    taskPrs(props.task).length === 0;
+  const creatingPr = () => !!oneClickPrStep(props.task.id);
+  // A PR asks for review first, so an earlier "Merge when ready" must not merge it once green.
+  const createPr = () => {
+    if (request()?.userApproved) setFinishAutoMerge(props.task.id, false);
+    setPendingAction({ type: 'create-pr', taskId: props.task.id });
+  };
   const primary = () => {
     if (needsDialog()) setPendingAction({ type: 'finish', taskId: props.task.id });
     else if (waiting()) setFinishAutoMerge(props.task.id, true);
@@ -91,15 +124,14 @@ export function FinishRequestCard(props: { task: Task }) {
     <Show when={request()}>
       {(req) => (
         <section class="task-suggestions" aria-label="Finish request">
-          <article class="task-suggestion" aria-label={`Ready to finish: ${props.task.branchName}`}>
-            <div class="task-suggestion-label">Ready to finish</div>
-            <div class="task-suggestion-title">{props.task.branchName}</div>
-            <p class="task-suggestion-tldr">
-              {agentName()} says commit {req().headSha.slice(0, 7)} is ready to merge {route()}.
-            </p>
-            <p class="task-suggestion-tldr" role="status">
+          <article class="task-suggestion" aria-label={`${heading()}: ${props.task.branchName}`}>
+            <div class="task-suggestion-label">{heading()}</div>
+            <div class="task-suggestion-title" role="status">
               {view()?.text}
               <Show when={req().userApproved}>{approvalNote()}</Show>
+            </div>
+            <p class="task-suggestion-tldr">
+              {next()} {agentName()} asked to merge {route()} at commit {req().headSha.slice(0, 7)}.
             </p>
             {/* Its own line: a failed merge is what the user needs to read next. */}
             <Show when={runtime().note}>
@@ -143,6 +175,18 @@ export function FinishRequestCard(props: { task: Task }) {
                   onClick={() => void askAgent()}
                 >
                   Ask {agentName()} to fix
+                </button>
+              </Show>
+              <Show when={canCreatePr()}>
+                <button
+                  type="button"
+                  class="finish-request-create-pr"
+                  title="Push, draft a description and open a draft pull request instead of merging now"
+                  disabled={creatingPr() || runtime().merging}
+                  // Through the task panel, which opens Finish instead if it holds a PR being written.
+                  onClick={createPr}
+                >
+                  {creatingPr() ? 'Creating PR…' : 'Create PR'}
                 </button>
               </Show>
               <button

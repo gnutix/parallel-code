@@ -84,7 +84,6 @@ export {
   uncollapseTask,
   getGitHubDropDefaults,
   setNewTaskDropUrl,
-  setNewTaskPrefillPrompt,
   setPlanContent,
   toggleAITerminalLayout,
   setTaskLastInputAt,
@@ -158,7 +157,6 @@ export {
   getTaskViewportVisibility,
   setTaskViewportVisibility,
   toggleSidebar,
-  toggleArena,
   openThinkingSpace,
   setDocumentWorkspacesEnabled,
   setVoiceToursEnabled,
@@ -378,3 +376,4 @@ export { allProjectChecks, draftCard } from './card-layout';
 export { cardTaskState, refreshBranchFacts } from './app-facts';
 export { cardCheck, getCheckCardRun, runCheckCard, runFinishCheckCards } from './card-checks';
 export { getModelCardRun, runFinishCards, runModelCard, updateModelCards } from './card-models';
+export { removeCardItem } from './card-values';

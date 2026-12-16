@@ -30,9 +30,12 @@ import {
   setDocumentSelection,
   setDocumentView,
   setShowResolvedAnnotations,
+  takeEditingOnOpen,
   undoDeleteDocumentAnnotation,
   type ComposerMode,
   inlineReview,
+  toggleDocumentFocus,
+  viewAfterDocumentFocus,
 } from './store';
 import { resetWorkspaceUi, workspaceUi } from './workspace-ui';
 import {
@@ -51,6 +54,10 @@ import {
 import { findAnchorTarget } from './links';
 import { relocateAnchor } from './annotation-anchor';
 import { isHtmlDocument } from './html-document';
+import { HTML_PAGE_PATH, LivePage, runsScripts } from './LivePage';
+import { openComments, sendOpenComments, sendingComments } from './send-comments';
+import { imageRoot } from './local-images';
+import { joinFolderPath } from './add-project-plan';
 import type { DocumentAnnotation } from './types';
 import type { DocumentBlock } from './markdown-blocks';
 import { AnnotationBubble } from './AnnotationBubble';
@@ -92,6 +99,7 @@ import { openInEditor, revealItemInDir } from '../lib/shell';
 import {
   CollapseAltIcon,
   DisclosureChevronIcon,
+  DocumentIcon,
   EyeIcon,
   ExpandAltIcon,
   ExternalLinkIcon,
@@ -99,6 +107,7 @@ import {
   HistoryIcon,
   KebabIcon,
   PencilIcon,
+  SendIcon,
   GearIcon,
   GitGraphIcon,
   MinimizeBarIcon,
@@ -106,11 +115,8 @@ import {
   TourIcon,
   UndoIcon,
 } from '../components/icons';
-import {
-  setDocumentFullWidth,
-  toggleTaskFocusMode,
-  workspaceViewTransitionTypes,
-} from '../store/ui';
+import { documentFocused } from '../store/project-pages';
+import { setDocumentFullWidth, workspaceViewTransitionTypes } from '../store/ui';
 import { isTerminalPaneOnScreen } from '../lib/terminalPaneVisibility';
 import { topDialog } from '../lib/dialog-stack';
 import { errMessage } from '../lib/log';
@@ -169,6 +175,12 @@ function DocumentPane(props: {
   // The composer is up while there is something for it to do: a picked
   // passage, or a task asked for on the whole document.
   const composerOpen = () => !!documentStore.composerDraft;
+
+  /** Editing a block is annotating: the mode follows, so its handles stay once the editor closes. */
+  function annotateBlock(block: DocumentBlock | null) {
+    if (block) setAnnotate(true);
+    editBlock(block);
+  }
 
   /** Open the source editor on a block; only blocks that map back to the source qualify. */
   function editBlock(block: DocumentBlock | null) {
@@ -371,11 +383,23 @@ function DocumentPane(props: {
   // is worked on like any document.
   const isHtml = createMemo(() => isHtmlDocument(documentStore.snapshot?.content));
   const canEditMarkdown = () => isMarkdownPath(documentPath()) && !isHtml();
+  // A page its scripts build shows only as the real page; Edit works on the text the file holds.
+  // The page server serves only .html/.htm files; any other stays inline.
+  const isLivePage = () =>
+    isHtml() &&
+    HTML_PAGE_PATH.test(documentPath()) &&
+    runsScripts(documentStore.snapshot?.content) &&
+    !documentStore.snapshot?.missing;
+  // A tour and a proposal's review mark passages, so they need the text the file holds.
+  const readsLivePage = () => isLivePage() && !annotate() && !tour.active() && !inlineReview();
   const [markdownView, setMarkdownView] = createSignal<'preview' | 'edit'>('preview');
   const [editorOpened, setEditorOpened] = createSignal(false);
   // Where the live editor puts its cursor; `seq` repeats a move to the same line.
   const [reveal, setReveal] = createSignal<{ line: number; seq: number } | undefined>();
   const editingMarkdown = () => canEditMarkdown() && markdownView() === 'edit';
+  // A document opens for reading: block outlines, hover actions and margin
+  // handles wait for the Edit toggle, so a page with its own design reads as itself.
+  const [annotate, setAnnotate] = createSignal(false);
   // File identity, rather than the changing snapshot, owns the editor and its undo history.
   const editorKey = createMemo(() => JSON.stringify([props.project.path, documentPath()]));
   createEffect(
@@ -388,6 +412,7 @@ function DocumentPane(props: {
       setReveal(created ? { line: Number.MAX_SAFE_INTEGER, seq: 1 } : undefined);
       setEditorOpened(hasDraft || created);
       setMarkdownView(hasDraft || created ? 'edit' : 'preview');
+      setAnnotate(takeEditingOnOpen(props.project.path, documentPath()));
     }),
   );
 
@@ -412,6 +437,16 @@ function DocumentPane(props: {
           if (workspaceUi.focusedAnnotationId !== id) return;
           setMarkdownView('preview');
         });
+      },
+    ),
+  );
+
+  // A comment's passage shows only in the text layer, not on the real page.
+  createEffect(
+    on(
+      () => workspaceUi.focusedAnnotationId,
+      (id) => {
+        if (id && isLivePage()) setAnnotate(true);
       },
     ),
   );
@@ -500,11 +535,19 @@ function DocumentPane(props: {
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return;
     const key = e.key.toLowerCase();
-    // In Edit mode the page, and whatever would open over it, is hidden.
-    if (!range() || editingMarkdown() || composerOpen() || noteSaving()) return;
+    // While the Markdown source is edited the page, and whatever would open over it, is hidden.
+    if (editingMarkdown() || composerOpen() || noteSaving()) return;
+    // Without a passage, E is the way into (and out of) Edit from the keyboard, as the button.
+    if (!range()) {
+      // A review covers the reader, so the switch would flip unseen.
+      if (key !== 'e' || tour.active() || inlineReview() || documentStore.snapshot?.missing) return;
+      e.preventDefault();
+      setAnnotate((on) => !on);
+      return;
+    }
     if (!['c', 'a', 'e'].includes(key)) return;
     e.preventDefault();
-    if (key === 'e') editBlock(editableBlock());
+    if (key === 'e') annotateBlock(editableBlock());
     else openComposer(key === 'c' ? 'note' : 'question');
   }
 
@@ -545,13 +588,38 @@ function DocumentPane(props: {
       <Show when={props.toolbarSlot}>
         {(slot) => (
           <Portal mount={slot()} ref={(el) => (el.className = 'docws-toolbar')}>
+            {/* Leads the bar: reading is the default, editing one press away. */}
+            <button
+              type="button"
+              class="docws-btn docws-btn-sm docws-toolbar-task"
+              aria-label="Edit"
+              aria-pressed={annotate() && !tour.active()}
+              aria-keyshortcuts="E"
+              disabled={
+                editingMarkdown() ||
+                tour.active() ||
+                !!inlineReview() ||
+                !!documentStore.snapshot?.missing
+              }
+              title={
+                annotate()
+                  ? 'Back to reading (E)'
+                  : isLivePage()
+                    ? "Edit, comment on or ask about any passage; the page's scripts pause meanwhile (E)"
+                    : 'Edit, comment on or ask about any passage (E, or double-click a passage)'
+              }
+              onClick={() => setAnnotate((on) => !on)}
+            >
+              <PencilIcon size={13} />
+              <span class="docws-primary-label">Edit</span>
+            </button>
             <Show
               when={canEditMarkdown() && documentStore.snapshot && !documentStore.snapshot.missing}
             >
               <button
                 type="button"
                 class="docws-btn docws-btn-sm docws-toolbar-task"
-                aria-label={editingMarkdown() ? 'Preview' : 'Edit'}
+                aria-label={editingMarkdown() ? 'Preview' : 'Source'}
                 title={editingMarkdown() ? 'Preview the document' : 'Edit the Markdown source'}
                 onClick={() =>
                   editingMarkdown()
@@ -559,13 +627,12 @@ function DocumentPane(props: {
                     : startEditing()
                 }
               >
-                <Show when={editingMarkdown()} fallback={<PencilIcon size={13} />}>
+                <Show when={editingMarkdown()} fallback={<DocumentIcon size={13} />}>
                   <EyeIcon size={13} />
                 </Show>
-                <span class="docws-primary-label">{editingMarkdown() ? 'Preview' : 'Edit'}</span>
+                <span class="docws-primary-label">{editingMarkdown() ? 'Preview' : 'Source'}</span>
               </button>
             </Show>
-            {/* Hidden, not removed, while editing Markdown so the buttons after it stay put. */}
             <button
               type="button"
               ref={reviseRef}
@@ -611,6 +678,20 @@ function DocumentPane(props: {
                 )}
               </ToolbarPopover>
             </div>
+            <Show when={openComments().length > 0}>
+              <button
+                type="button"
+                class="docws-btn docws-btn-sm docws-toolbar-task"
+                style={{ visibility: editingMarkdown() ? 'hidden' : 'visible' }}
+                aria-label={`Send ${openComments().length} open comments to the agent`}
+                title="Send every open comment on this document to the agent in one message"
+                disabled={sendingComments() || editingMarkdown()}
+                onClick={() => void sendOpenComments(props.project)}
+              >
+                <SendIcon size={13} />
+                <span class="docws-secondary-label">Send comments ({openComments().length})</span>
+              </button>
+            </Show>
             {/* Comment and Ask live beside the passage, where a click or the
                 block toolbar opens them; the bar keeps to the whole document. */}
             <span class="docws-toolbar-label" title={toolbarLabel() || undefined}>
@@ -664,7 +745,7 @@ function DocumentPane(props: {
       <div
         class="docws-scroll"
         ref={scrollRef}
-        classList={{ 'is-hidden': editingMarkdown() }}
+        classList={{ 'is-hidden': editingMarkdown() || readsLivePage() }}
         onMouseUp={(e) => {
           if (!composerOpen() && releasesSelection(e.target)) setDocumentSelection(null);
         }}
@@ -692,19 +773,27 @@ function DocumentPane(props: {
             </div>
           </Show>
           <Show when={inlineReview()}>
-            {(review) => <InlineReview run={review().run} candidate={review().candidate} />}
+            {(review) => (
+              <InlineReview
+                run={review().run}
+                candidate={review().candidate}
+                projectRoot={imageRoot(props.project)}
+              />
+            )}
           </Show>
           <div hidden={!!inlineReview()}>
             <DocumentViewer
               blocks={blocks.blocks()}
               floatingUiVisible={floatingUiVisible()}
               selectable={!tour.active()}
+              annotate={annotate()}
               composerOpen={composerOpen()}
               selection={range()}
               onSelect={setDocumentSelection}
               renderKey="main"
               page={blocks.page()}
               documentPath={documentPath()}
+              projectRoot={imageRoot(props.project)}
               onNavigate={(path, anchor) => void navigate(path, anchor)}
               onAction={(action, index, selectedRange) => {
                 // Mid-save, switching would post the same text twice.
@@ -725,7 +814,7 @@ function DocumentPane(props: {
                   });
                 });
               }}
-              onEditBlock={(index) => editBlock(blocks.blocks()[index] ?? null)}
+              onEditBlock={(index) => annotateBlock(blocks.blocks()[index] ?? null)}
               editingBlock={editingIndex()}
               blockEditor={() => (
                 <Show keyed when={inlineEdit()}>
@@ -775,6 +864,26 @@ function DocumentPane(props: {
           </Show>
         </div>
       </div>
+      {/* A page that runs scripts reads as itself; Edit swaps in the text layer above. */}
+      <Show when={isLivePage()}>
+        <Show when={readsLivePage()}>
+          <div class="docws-live-attention">
+            <AttentionLine projectId={props.project.id} />
+          </div>
+        </Show>
+        <Show keyed when={editorKey()}>
+          {(_key) => (
+            <LivePage
+              filePath={
+                props.project.quickEditSource ?? joinFolderPath(props.project.path, documentPath())
+              }
+              content={documentStore.snapshot?.content ?? ''}
+              quickEdit={!!props.project.quickEditSource}
+              hidden={!readsLivePage()}
+            />
+          )}
+        </Show>
+      </Show>
       {/* The composer floats over the prose instead of opening inside it, so
           the passage it is about stays where it was picked: right above the
           popover. It is only up while it has work to do: a task on the whole
@@ -1013,10 +1122,12 @@ export function DocumentWorkspacePanel() {
           <Show when={documentStore.view === 'history'}>
             <div class="docws-main" style={{ overflow: 'hidden' }}>
               <div class="docws-history-actions">
-                <span class="docws-head-chip" title="Checked-out branch and head commit">
+                <span
+                  class="docws-head-chip"
+                  title={`Current branch; latest version ${snapshot()?.headSha?.slice(0, 7) ?? 'none'}`}
+                >
                   <GitGraphIcon size={12} />
-                  {snapshot()?.branch ?? 'detached'} ·{' '}
-                  {snapshot()?.headSha?.slice(0, 7) ?? 'no commits'}
+                  {snapshot()?.headSha ? (snapshot()?.branch ?? 'detached') : 'No versions yet'}
                 </span>
                 {/* Reserved when clean so the buttons do not shift. */}
                 <span style={{ visibility: snapshot()?.dirty ? 'visible' : 'hidden' }}>
@@ -1223,9 +1334,16 @@ export function DocumentWorkspacePanel() {
             aria-pressed={store.focusMode && isActive()}
             onClick={() => {
               const id = taskId();
+              if (!id) return;
               withViewTransition(
-                () => toggleTaskFocusMode(id),
-                workspaceViewTransitionTypes(store.focusMode ? 'tiles' : 'focus'),
+                () => toggleDocumentFocus(id),
+                workspaceViewTransitionTypes(
+                  documentFocused()
+                    ? viewAfterDocumentFocus()
+                    : store.focusMode
+                      ? 'tiles'
+                      : 'focus',
+                ),
               );
             }}
           >
@@ -1251,15 +1369,21 @@ export function DocumentWorkspacePanel() {
           >
             <PanelRightIcon />
           </button>
-          {/* Minimize, not close: the project stays open in the sidebar and the
-              workspace reopens from there, while an X on a task means closing it
+          {/* Minimize, not close: the project stays in the sidebar (a kept quick edit
+              under Files) and the workspace reopens from there, while an X on a task means closing it
               for good. Comment drafts survive; the view and an unsent Rewrite or
               Ask do not. */}
           <button
             type="button"
             class="docws-btn docws-open-editor"
             aria-label="Minimize document workspace"
-            title="Minimize · reopen from the sidebar"
+            title={
+              project()?.quickEditTransient
+                ? 'Minimize'
+                : project()?.quickEditSource
+                  ? 'Minimize · reopen from Files under Workspace'
+                  : 'Minimize · reopen from the sidebar'
+            }
             onClick={() => closeDocumentWorkspace()}
           >
             <MinimizeBarIcon />

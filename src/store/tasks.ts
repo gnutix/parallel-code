@@ -26,7 +26,8 @@ import { effectiveAgentId } from './agent-select';
 import { saveState } from './persistence';
 import { MAX_PROMPT_HISTORY, promptHistoryOf } from '../lib/prompt-history';
 import type { TeleportTarget } from '../lib/claude-session-url';
-import { setTaskFocusedPanel, shellPanelId } from './focused-panel';
+import { AI_TERMINAL_PANEL, setTaskFocusedPanel, shellPanelId } from './focused-panel';
+import { hasShellToolbar } from './shell-toolbar';
 import { dockerSubTaskFields } from './docker-task';
 import { getProject, getProjectPath, getProjectBranchPrefix, isProjectMissing } from './projects';
 import {
@@ -65,6 +66,7 @@ import { NOTIFICATION_ERROR_MS, showNotification } from './notification';
 import { errMessage, warn as logWarn } from '../lib/log';
 import { cleanTaskName } from '../lib/clean-task-name';
 import { prefersMotion } from '../lib/reducedMotion';
+import { releaseBoardSidePanel } from './project-pages';
 import type {
   AgentDef,
   CreatePrTaskResult,
@@ -768,6 +770,7 @@ function removeTaskFromStore(taskId: string, agentIds: string[]): void {
 
   // Phase 1: mark as removing so UI can animate
   setStore('tasks', taskId, 'closingStatus', 'removing');
+  releaseBoardSidePanel(taskId);
 
   // Phase 2: actually delete after animation completes
   setTimeout(() => {
@@ -873,6 +876,8 @@ export async function mergeTask(
     // From here the task always leaves the store; marking it closing keeps the
     // agents' kill exits from reading as failures in the meantime.
     setStore('tasks', taskId, 'closingStatus', 'closing');
+    // As for a close: the merge landed, so the panel goes and the card shows the teardown.
+    releaseBoardSidePanel(taskId);
     await Promise.allSettled(
       [...agentIds, ...shellAgentIds].map((id) => invoke(IPC.KillAgent, { agentId: id })),
     );
@@ -1339,7 +1344,12 @@ export async function closeShell(taskId: string, shellId: string): Promise<void>
   if (closedIndex >= 0) {
     const remaining = store.tasks[taskId]?.shellAgentIds.length ?? 0;
     if (remaining === 0) {
-      setTaskFocusedPanel(taskId, 'shell-toolbar:0');
+      // Without its last shell the stacked view may drop the toolbar row too.
+      const task = store.tasks[taskId];
+      setTaskFocusedPanel(
+        taskId,
+        task && !hasShellToolbar(task) ? AI_TERMINAL_PANEL : 'shell-toolbar:0',
+      );
     } else {
       const focusIndex = Math.min(closedIndex, remaining - 1);
       setTaskFocusedPanel(taskId, shellPanelId(focusIndex));
@@ -1564,10 +1574,6 @@ export function getGitHubDropDefaults(
 
 export function setNewTaskDropUrl(url: string): void {
   setStore('newTaskDropUrl', url);
-}
-
-export function setNewTaskPrefillPrompt(prompt: string, projectId: string | null): void {
-  setStore('newTaskPrefillPrompt', { prompt, projectId });
 }
 
 // --- MCP coordinator event listeners ---

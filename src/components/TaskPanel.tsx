@@ -60,6 +60,8 @@ import { PlanViewerDialog } from './PlanViewerDialog';
 import { EditProjectDialog } from './EditProjectDialog';
 import { DialogsHiddenContext } from '../lib/dialog-stack';
 import { TaskTitleBar } from './TaskTitleBar';
+import { TaskActions } from './TaskActions';
+import { hasShellToolbar } from '../store/shell-toolbar';
 import { TaskBranchInfoBar } from './TaskBranchInfoBar';
 import { TaskAttentionBadges, TaskRoutineBadges } from './TaskHeaderBadges';
 import { TaskBranchAdoptionBanner } from './TaskBranchAdoptionBanner';
@@ -279,6 +281,17 @@ function TaskPanelBody(props: TaskPanelProps) {
     const basis = tour.basis();
     return basis && { ...basis, stops: tour.stops().length };
   };
+  const taskActions = () => (
+    <TaskActions
+      task={props.task}
+      onFinish={() => openFinish('merge')}
+      onCreatePr={createPr}
+      pushing={pushing()}
+      pushSuccess={pushSuccess()}
+      tour={finishTour()}
+    />
+  );
+
   const openOrGenerateTour = () => {
     markFeatureHintSeen('change-tour');
     if (tour.stops().length === 0) return generateTour();
@@ -1132,7 +1145,8 @@ function TaskPanelBody(props: TaskPanelProps) {
               absorberIds={['notes-files', 'ai-terminal']}
               children={[
                 notesAndFilesChild,
-                shellSectionChild,
+                // An empty toolbar row is left out; the branch bar opens a terminal.
+                ...(hasShellToolbar(props.task) ? [shellSectionChild] : []),
                 aiTerminalChild,
                 ...(promptBoxShown() ? [promptInputChild] : []),
               ]}
@@ -1233,17 +1247,20 @@ function TaskPanelBody(props: TaskPanelProps) {
             task={props.task}
             isActive={isTaskColumnHighlighted(props.task.id)}
             onClose={() => setShowCloseConfirm(true)}
-            onFinish={() => openFinish('merge')}
-            onCreatePr={createPr}
-            pushing={pushing()}
-            pushSuccess={pushSuccess()}
-            tour={finishTour()}
+            taskActions={showCardLine() ? undefined : taskActions()}
+            actionsPinned={pushing() || pushSuccess()}
             onTitleEditRef={(h) => (titleEditHandle = h)}
           />
         </div>
-        {/* The stacked view has no side column for the cards pane. */}
+        {/* The stacked view has no side column for the cards pane. Finish and
+            Later sit at the end of the card line, leaving the title its width. */}
         <Show when={showCardLine()}>
-          <div style={{ flex: '0 0 28px', overflow: 'hidden' }}>
+          <div
+            class="task-card-row"
+            data-active={isTaskColumnHighlighted(props.task.id)}
+            data-actions-pinned={pushing() || pushSuccess()}
+            style={{ flex: '0 0 28px', overflow: 'hidden' }}
+          >
             <CardLine
               task={props.task}
               linkPlaces={cardLinkPlaces}
@@ -1251,6 +1268,7 @@ function TaskPanelBody(props: TaskPanelProps) {
               onWalkThrough={openOrGenerateTour}
               walkThroughDisabled={changedFileCount() === 0}
             />
+            <div class="task-card-row-actions">{taskActions()}</div>
           </div>
         </Show>
         <Show when={showPinRow()}>
@@ -1334,7 +1352,7 @@ function TaskPanelBody(props: TaskPanelProps) {
               style={{
                 'border-top': `1px solid ${theme.border}`,
                 padding: '6px 12px',
-                background: `${theme.accent}11`,
+                background: `color-mix(in srgb, ${theme.accent} 7%, transparent)`,
               }}
             >
               <div
@@ -1573,6 +1591,7 @@ function TaskPanelBody(props: TaskPanelProps) {
                 }}
                 onCardView={() => setDocTourCards(true)}
                 zIndex={1450}
+                projectRoot={props.task.worktreePath}
               />
             </Show>
           }

@@ -15,7 +15,7 @@ import {
   onAgentChatsChanged,
 } from '../chat/sessions.js';
 import { linkChatSession } from '../chat/peer-sessions.js';
-import { runChatAction } from '../chat/actions.js';
+import { askSideQuestion, runChatAction } from '../chat/actions.js';
 import { isChatPermissionMode } from '../shared/agent-chat-types.js';
 import {
   buildPtySpawnEnv,
@@ -24,7 +24,9 @@ import {
   handoffClaudeTerminal,
 } from './pty.js';
 import { resolveClipboardPaste } from './clipboard-paste.js';
-import { readImageDataUrl } from './image-file.js';
+import { listSiblingImageNames, readImageDataUrl } from './image-file.js';
+import { listTaskImages, readTaskImage, taskImageError } from '../remote/task-image.js';
+import { openHtmlPage } from '../html-page/register.js';
 import { loadEnvFile } from './env-file.js';
 import { registerAttentionHandlers } from './register-attention.js';
 import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
@@ -167,9 +169,7 @@ import {
   rebaseTask,
   resetBaseToUpstream,
   mergeBaseIntoTask,
-  createWorktree,
   worktreePathFor,
-  removeWorktree,
   removeWorktreeLocked,
   worktreeCleanupWarning,
   isGitRepo,
@@ -228,7 +228,7 @@ import {
 } from '../shared/ask-code-models.js';
 import { listCodexModels } from './codex-models.js';
 import { getSystemMonospaceFonts } from './system-fonts.js';
-import { fetchClaudeUsage } from './claude-usage.js';
+import { fetchClaudeUsage, requestClaudeUsageReport } from './claude-usage.js';
 import { fetchCodexUsage } from './codex-usage.js';
 import path from 'path';
 import {
@@ -710,6 +710,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       if (!chat.runShell) throw new Error('This agent cannot run shell commands from Chat.');
       return chat.runShell(args.command);
     }
+    if (args.action === 'sideQuestion') return askSideQuestion(chat, args);
     return runChatAction(chat, args);
   });
   // --- Remote access state ---
@@ -1528,52 +1529,6 @@ export function registerAllHandlers(win: BrowserWindow): void {
     saveKeybindings(getUserDataDir(), args.json);
   });
 
-  // --- Arena persistence ---
-  ipcMain.handle(IPC.SaveArenaData, (_e, args) => {
-    assertString(args.filename, 'filename');
-    assertString(args.json, 'json');
-    const filePath = path.join(getUserDataDir(), args.filename);
-    const basename = path.basename(filePath);
-    if (basename !== args.filename) throw new Error('Invalid filename');
-    if (!basename.startsWith('arena-') || !basename.endsWith('.json'))
-      throw new Error('Arena files must be arena-*.json');
-    const tmpPath = filePath + '.tmp';
-    fs.writeFileSync(tmpPath, args.json, 'utf-8');
-    fs.renameSync(tmpPath, filePath);
-  });
-
-  ipcMain.handle(IPC.LoadArenaData, (_e, args) => {
-    assertString(args.filename, 'filename');
-    const filePath = path.join(getUserDataDir(), args.filename);
-    const basename = path.basename(filePath);
-    if (basename !== args.filename) throw new Error('Invalid filename');
-    if (!basename.startsWith('arena-') || !basename.endsWith('.json'))
-      throw new Error('Arena files must be arena-*.json');
-    try {
-      return fs.readFileSync(filePath, 'utf-8');
-    } catch {
-      return null;
-    }
-  });
-
-  ipcMain.handle(IPC.CreateArenaWorktree, (_e, args) => {
-    validatePath(args.projectRoot, 'projectRoot');
-    validateBranchName(args.branchName, 'branchName');
-    return createWorktree(
-      args.projectRoot,
-      args.branchName,
-      args.symlinkDirs ?? [],
-      undefined,
-      true,
-    );
-  });
-
-  ipcMain.handle(IPC.RemoveArenaWorktree, (_e, args) => {
-    validatePath(args.projectRoot, 'projectRoot');
-    validateBranchName(args.branchName, 'branchName');
-    return removeWorktree(args.projectRoot, args.branchName, true);
-  });
-
   ipcMain.handle(IPC.CheckPathExists, (_e, args) => {
     assertString(args.path, 'path');
     // Terminal links check ~/ paths too.
@@ -1823,7 +1778,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     const cwd = args.purpose === 'resources' ? path.dirname(process.execPath) : args.cwd;
     validatePath(cwd, 'cwd');
     const provider = askCodeProvider(args.provider);
-    // Only a model the provider offers may become a CLI argument.
+    // Validate provider-specific model values before they reach a CLI or API backend.
     if (args.model !== undefined && !isAskCodeModel(provider, args.model))
       throw new Error('Invalid code Q&A model');
     if (args.effort !== undefined && !isAskCodeEffort(provider, args.effort))
@@ -1916,6 +1871,20 @@ export function registerAllHandlers(win: BrowserWindow): void {
     const filePath = expandHome(args.filePath);
     validatePath(filePath, 'filePath');
     return readImageDataUrl(filePath);
+  });
+
+  ipcMain.handle(IPC.OpenHtmlPage, (_e, args) => {
+    assertString(args.filePath, 'filePath');
+    const filePath = expandHome(args.filePath);
+    validatePath(filePath, 'filePath');
+    return openHtmlPage(filePath);
+  });
+
+  ipcMain.handle(IPC.ListSiblingImages, (_e, args) => {
+    assertString(args.filePath, 'filePath');
+    const filePath = expandHome(args.filePath);
+    validatePath(filePath, 'filePath');
+    return listSiblingImageNames(filePath);
   });
 
   ipcMain.handle(IPC.ReadFileTourContext, (_e, args) => {
@@ -2178,6 +2147,15 @@ export function registerAllHandlers(win: BrowserWindow): void {
     { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
   >();
 
+  /** The folder a phone may read a task's images from, as the renderer knows it. */
+  async function taskFolder(taskId: string): Promise<string> {
+    const { folder } = await callRenderer<{ folder: unknown }>(IPC.Remote_GetTaskFolderRequest, {
+      taskId,
+    });
+    if (typeof folder !== 'string' || !folder) throw new Error('Task has no folder');
+    return folder;
+  }
+
   function callRenderer<T>(
     channel: IPC,
     payload: Record<string, unknown>,
@@ -2279,6 +2257,18 @@ export function registerAllHandlers(win: BrowserWindow): void {
       callRenderer<RemoteCloseResult>(IPC.Remote_CloseTaskRequest, { taskId, force }),
     getTaskDiff: (taskId: string) =>
       callRenderer<RemoteTaskDiff>(IPC.Remote_GetDiffRequest, { taskId }),
+    getTaskImage: async (taskId: string, filePath: string) => {
+      const folder = await taskFolder(taskId);
+      return readTaskImage(folder, filePath).catch((err: unknown) => {
+        throw new Error(taskImageError(err));
+      });
+    },
+    listTaskImages: async (taskId: string) => {
+      const folder = await taskFolder(taskId);
+      return listTaskImages(folder).catch((err: unknown) => {
+        throw new Error(taskImageError(err, 'Could not read the task folder'));
+      });
+    },
     getMergeReadiness: (taskId: string) =>
       callRenderer<RemoteMergeReadiness>(IPC.Remote_GetMergeReadinessRequest, { taskId }),
     getFixCiPrompt: (taskId: string) =>
@@ -2920,7 +2910,14 @@ export function registerAllHandlers(win: BrowserWindow): void {
 
   ipcMain.handle(IPC.GetMCPLogs, () => getMCPLogs());
 
-  ipcMain.handle(IPC.GetClaudeUsage, () => fetchClaudeUsage());
+  ipcMain.handle(IPC.GetClaudeUsage, (_e, args: unknown) => {
+    // A poll or click also asks a live chat for a new report, so usage spent
+    // elsewhere shows while chats sit idle; it arrives as ClaudeUsageChanged.
+    const reread =
+      typeof args === 'object' && args !== null && (args as { reread?: unknown }).reread === true;
+    if (!reread) requestClaudeUsageReport();
+    return fetchClaudeUsage();
+  });
   ipcMain.handle(IPC.GetCodexUsage, () => fetchCodexUsage());
   ipcMain.handle(IPC.GetResourceUsage, () => getResourceSnapshot());
   ipcMain.handle(IPC.GetTaskCpuLimit, () => taskCpuLimit.get());

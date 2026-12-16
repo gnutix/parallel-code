@@ -642,6 +642,7 @@ export async function saveState(): Promise<void> {
     dockerImage: store.dockerImage !== 'parallel-code-agent:latest' ? store.dockerImage : undefined,
     askCodeProvider: store.askCodeProvider !== 'claude' ? store.askCodeProvider : undefined,
     askCodeModel:
+      store.askCodeProvider === 'minimax' ||
       store.askCodeModel !== defaultAskCodeModel(store.askCodeProvider)
         ? store.askCodeModel
         : undefined,
@@ -1012,6 +1013,7 @@ export async function loadState(): Promise<void> {
     p.tasksCollapsed = typeof p.tasksCollapsed === 'boolean' ? p.tasksCollapsed : undefined;
     p.quickEditSource = typeof p.quickEditSource === 'string' ? p.quickEditSource : undefined;
     p.quickEditTransient = p.quickEditTransient === true ? true : undefined;
+    p.quickEditOpenedAt = Number.isFinite(p.quickEditOpenedAt) ? p.quickEditOpenedAt : undefined;
     p.evidenceChecks = parseProjectChecks(p.evidenceChecks);
     p.schedules = restoreSchedules(p.schedules);
     p.projectChat = restoreProjectChatSettings(p.projectChat);
@@ -1403,9 +1405,12 @@ export async function loadState(): Promise<void> {
           ? raw.askCodeProvider
           : 'claude';
       s.askCodeProvider = provider;
-      s.askCodeModel = isAskCodeModel(provider, raw.askCodeModel)
-        ? raw.askCodeModel
-        : defaultAskCodeModel(provider);
+      const savedModel = raw.askCodeModel;
+      s.askCodeModel = isAskCodeModel(provider, savedModel)
+        ? savedModel
+        : provider === 'minimax'
+          ? 'MiniMax-M2.7' // Older saves omitted the previous default; do not switch it silently.
+          : defaultAskCodeModel(provider);
       s.askCodeEffort = loadAskCodeEffort(raw.askCodeEffort);
 
       // Restore custom agents

@@ -14,6 +14,7 @@ afterEach(() => {
   window.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
   vi.clearAllMocks();
+  invoke.mockImplementation(() => Promise.resolve());
 });
 
 const blocks: DocumentBlock[] = [
@@ -96,6 +97,35 @@ describe('DocumentViewer links', () => {
   });
 });
 
+describe('DocumentViewer images', () => {
+  it("loads an HTML page's relative image from the document's folder", async () => {
+    invoke.mockImplementation((() => Promise.resolve('data:image/png;base64,QUJD')) as never);
+    const host = document.createElement('div');
+    document.body.append(host);
+    disposers.push(
+      render(
+        () => (
+          <DocumentViewer
+            blocks={[]}
+            renderKey="t"
+            page={{ stylesheet: '', html: '<p><img src="img/chart.png" alt="Chart"></p>' }}
+            documentPath="reports/q3.html"
+            projectRoot="/home/me/notes"
+          />
+        ),
+        host,
+      ),
+    );
+
+    await vi.waitFor(() =>
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,QUJD'),
+    );
+    expect(invoke).toHaveBeenCalledWith('read_image_file', {
+      filePath: '/home/me/notes/reports/img/chart.png',
+    });
+  });
+});
+
 describe('picking a passage', () => {
   function mountSelectable(
     onSelect: (s: unknown) => void,
@@ -110,6 +140,7 @@ describe('picking a passage', () => {
             blocks={blocks}
             renderKey="t"
             selectable
+            annotate
             selection={selection}
             onSelect={onSelect}
           />
@@ -204,6 +235,7 @@ describe('DocumentViewer passage controls', () => {
             blocks={blocks}
             renderKey="reader"
             selectable
+            annotate
             page={page ? { html, stylesheet: '' } : undefined}
             selection={range()}
             onSelect={(s) => setRange(s && { start: s.startBlock, end: s.endBlock })}
@@ -417,6 +449,7 @@ describe('choosing which changes land', () => {
             blocks={blocks}
             renderKey="t"
             selectable
+            annotate
             onSelect={args.onSelect}
             changes={['changed', 'same']}
             hunkLeads={(i) =>

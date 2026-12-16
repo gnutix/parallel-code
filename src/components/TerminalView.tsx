@@ -163,8 +163,6 @@ interface TerminalViewProps {
   /** False while this pane is hidden inside its task (an unselected tab).
    *  Task-level visibility (focus mode, tiling scroll) is read from the store. */
   visible?: boolean;
-  /** Not a task panel (arena overlay): ignore task-level visibility. */
-  standalone?: boolean;
   command: string;
   args: string[];
   cwd: string;
@@ -1259,7 +1257,6 @@ export function TerminalView(props: TerminalViewProps) {
         taskId,
         viewportVisibility: store.taskViewportVisibility[taskId],
         paneVisible: props.visible,
-        standalone: props.standalone,
       }),
     );
 
@@ -1641,12 +1638,13 @@ export function TerminalView(props: TerminalViewProps) {
             MCP startup failed: {mcpError() ?? 'unknown error'}
           </span>
           <button
-            class="btn-with-icon"
+            class="btn-secondary btn-with-icon"
             style={{
               padding: '6px 16px',
-              background: 'var(--accent)',
-              color: 'var(--accent-text)',
-              border: 'none',
+              // The red message above carries the urgency; the way out stays neutral.
+              background: 'var(--bg-input)',
+              color: 'var(--fg)',
+              border: '1px solid var(--border)',
               'border-radius': 'var(--radius-xs)',
               'font-size': '13px',
               cursor: 'pointer',

@@ -1,4 +1,14 @@
-import { For, Index, Show, createEffect, createMemo, createSignal, on, type JSX } from 'solid-js';
+import {
+  For,
+  Index,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  type JSX,
+} from 'solid-js';
 import { scopePageCss } from './html-blocks';
 import type { BlockChange, BlockRange, DocumentBlock } from './markdown-blocks';
 import { blockRangeText, nearestHeading, sectionRange } from './markdown-blocks';
@@ -6,6 +16,7 @@ import { PageBlocks, type PageRender } from './PageBlocks';
 import type { DocumentSelection } from './store';
 import { renderMermaidIn } from '../lib/mermaid';
 import { findAnchorTarget, resolveDocumentLink } from './links';
+import { watchLocalImages } from './local-images';
 import { BlockActions, type BlockActionKind } from './BlockActions';
 import { IPC } from '../../electron/ipc/channels';
 import { invoke } from '../lib/ipc';
@@ -19,8 +30,14 @@ interface DocumentViewerProps {
   /** Portalled controls must follow their owning panel’s visibility. */
   floatingUiVisible?: boolean;
   blocks: DocumentBlock[];
-  /** Renders selection affordances and reports selections. */
+  /** Reports text selections and offers the passage actions on them. */
   selectable?: boolean;
+  /**
+   * The reader's Edit mode: with `selectable`, every block also offers its actions on
+   * hover and a margin handle. Without it the page reads clean, and only a
+   * text selection brings the actions up.
+   */
+  annotate?: boolean;
   composerOpen?: boolean;
   selection?: BlockRange | null;
   onSelect?: (selection: DocumentSelection | null) => void;
@@ -55,6 +72,8 @@ interface DocumentViewerProps {
   page?: PageRender | null;
   /** Repo-relative path of the rendered document; relative links resolve against it. */
   documentPath?: string;
+  /** Project folder; with `documentPath`, the document's own images load from it. */
+  projectRoot?: string;
   /** A link to another file of the project was clicked. */
   onNavigate?: (path: string, anchor?: string) => void;
   /** A block's hover toolbar was used: pick the block and open the composer on `action`. */
@@ -140,7 +159,9 @@ export function DocumentViewer(props: DocumentViewerProps) {
   // the hover so other blocks keep their actions; using one closes the comment.
   const toolbarIndex = () => {
     const range = selected();
-    if (props.composerOpen || !range) return hovered.value();
+    if (props.annotate && (props.composerOpen || !range)) return hovered.value();
+    // Reading, the actions belong to the selected passage alone, comment open or not.
+    if (!range) return null;
     // Keep actions at the initiating handle or the moving end of a native selection.
     const index = picked()?.index;
     if (index !== undefined && index >= range.start && index <= range.end) return index;
@@ -171,6 +192,7 @@ export function DocumentViewer(props: DocumentViewerProps) {
   }
 
   const isPage = () => !!props.page;
+  const annotating = () => props.selectable === true && props.annotate === true;
   const pageKey = () => props.renderKey.replace(/["\\]/g, '');
   // Every viewer scopes the page's CSS to itself, so two versions of a page
   // side by side (base and candidate) cannot style each other.
@@ -196,6 +218,14 @@ export function DocumentViewer(props: DocumentViewerProps) {
       },
     ),
   );
+
+  createEffect(() => {
+    const projectRoot = props.projectRoot;
+    const documentPath = props.documentPath;
+    if (!containerRef || !projectRoot || !documentPath) return;
+    const read = (filePath: string) => invoke<string>(IPC.ReadImageFile, { filePath });
+    onCleanup(watchLocalImages(containerRef, { projectRoot, documentPath, read }));
+  });
 
   function emitRange(range: BlockRange | null) {
     if (!props.onSelect) return;
@@ -272,7 +302,7 @@ export function DocumentViewer(props: DocumentViewerProps) {
         'plan-markdown': !isPage(),
         'plan-markdown-dialog': !isPage(),
         'docws-page': isPage(),
-        'docws-selectable': props.selectable === true,
+        'docws-selectable': annotating(),
         'docws-hunk-gutter': hasHunkToggles(),
       }}
       onMouseDown={editOnSecondPress}
@@ -315,6 +345,17 @@ export function DocumentViewer(props: DocumentViewerProps) {
             if (index === null) return;
             props.onAction?.(kind, index, toolbarSelection());
           }}
+          // One block at a time, as E: a selection across blocks has no single source to edit.
+          onEdit={
+            annotating() &&
+            props.onEditBlock &&
+            (toolbarSelection()?.start ?? 0) === (toolbarSelection()?.end ?? 0)
+              ? () => {
+                  const index = toolbarIndex();
+                  if (index !== null) props.onEditBlock?.(index);
+                }
+              : undefined
+          }
           keepsComposer={() => !!props.composerOpen && !!toolbarSelection()}
           onPointer={(inside) => (inside ? hovered.hold() : hovered.clear())}
         />
@@ -327,7 +368,7 @@ export function DocumentViewer(props: DocumentViewerProps) {
               html={page().html}
               blocks={props.blocks}
               pageKey={pageKey()}
-              selectable={props.selectable}
+              selectable={annotating()}
               selected={selected()}
               changes={props.changes}
               scope={props.scope}
@@ -365,7 +406,7 @@ export function DocumentViewer(props: DocumentViewerProps) {
                   'is-scope': inScope() && change() === 'same',
                 }}
               >
-                <Show when={props.selectable && props.editingBlock !== i()}>
+                <Show when={annotating() && props.editingBlock !== i()}>
                   <button
                     type="button"
                     class={block.headingLevel ? 'docws-section-btn' : 'docws-passage-btn'}

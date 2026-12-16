@@ -465,7 +465,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
                 : (defaults?.projectId ?? fallbackProjectId),
             );
 
-            // Pre-fill from an arena comparison or canvas branch.
+            // Pre-fill from a canvas branch or another draft source.
             const prefill = store.newTaskPrefillPrompt;
             setSpSource(prefill?.superProductivity ?? null);
             setKanbanSource(prefill?.kanban ?? null);
@@ -473,7 +473,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
             setSuggestionSource(prefill?.taskSuggestion);
             if (prefill) {
               setPrompt(prefill.prompt);
-              setName(prefill.name ?? 'Compare arena results');
+              setName(prefill.name ?? '');
               setDroppedNameUrl(prefill.droppedNameUrl);
               // Holds any prefill: a retried draft also brings its branch and isolation.
               setCanvasPrefill(prefill);
@@ -1263,9 +1263,11 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
           setStore('newTaskPanelFocused', false);
         }
       }}
+      // Sized to its fields, so the footer sits right below them instead of at
+      // the column's foot; capped at the column, where the fields scroll.
       style={{
         position: 'relative',
-        height: '100%',
+        'max-height': '100%',
         display: 'flex',
         'flex-direction': 'column',
         background: theme.islandBg,
@@ -1459,7 +1461,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
                 padding: '10px 14px',
                 color: theme.fg,
                 'font-size': '14px',
-                'font-family': 'var(--font-mono)',
+                'font-family': 'var(--font-ui)',
                 outline: 'none',
                 resize: 'vertical',
               }}
@@ -1543,6 +1545,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
           >
             <button
               type="button"
+              class="text-btn"
               aria-expanded={advancedOpen()}
               aria-controls={advancedOptionsId}
               onClick={() => setAdvancedOpen((open) => !open)}
@@ -1669,11 +1672,16 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
                     value={gitIsolation()}
                     onChange={setGitIsolation}
                   />
-                  <Show when={directDisabled()}>
-                    <span style={{ 'font-size': '12px', color: theme.fgSubtle }}>
-                      This project already has a task on the current branch
-                    </span>
-                  </Show>
+                  {/* Its line is kept, so switching projects never shifts the options below. */}
+                  <span
+                    style={{
+                      'font-size': '12px',
+                      color: theme.fgSubtle,
+                      visibility: directDisabled() ? 'visible' : 'hidden',
+                    }}
+                  >
+                    This project already has a task on the current branch
+                  </span>
                 </div>
               </Show>
 
@@ -1759,20 +1767,21 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
                       checked={skipPermissions()}
                       onChange={setSkipPermissions}
                     />
-                    <Show when={skipPermissions()}>
-                      <Show when={!dockerMode() && store.dockerAvailable}>
-                        <div style={{ 'font-size': '12px', color: theme.fgMuted }}>
-                          Tip: Enable Docker isolation to limit the blast radius of skip-permissions
-                          mode.
-                        </div>
-                      </Show>
-                      <Show when={!store.dockerAvailable}>
-                        <div style={{ 'font-size': '12px', color: theme.fgMuted }}>
-                          Install Docker to enable container isolation for safer skip-permissions
-                          mode.
-                        </div>
-                      </Show>
-                    </Show>
+                    {/* Its line is kept, so ticking the box never shifts the options below. */}
+                    <div
+                      style={{
+                        'font-size': '12px',
+                        color: theme.fgMuted,
+                        visibility:
+                          skipPermissions() && !(dockerMode() && store.dockerAvailable)
+                            ? 'visible'
+                            : 'hidden',
+                      }}
+                    >
+                      {store.dockerAvailable
+                        ? 'Tip: Enable Docker isolation to limit the blast radius of skip-permissions mode.'
+                        : 'Install Docker to enable container isolation for safer skip-permissions mode.'}
+                    </div>
                   </div>
                 </Show>
 

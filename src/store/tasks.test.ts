@@ -42,7 +42,12 @@ let mockTasks: Record<string, MockTask> = {};
 let mockAgents: Record<string, unknown> = {};
 let mockTaskOrder: string[] = [];
 let mockCollapsedTaskOrder: string[] = [];
-let mockProjects: { id: string; path: string; tasksCollapsed?: boolean }[] = [];
+let mockProjects: {
+  id: string;
+  path: string;
+  tasksCollapsed?: boolean;
+  terminalBookmarks?: { id: string; command: string }[];
+}[] = [];
 let mockAgentEnvFiles: Record<string, string> = {};
 const ipcHandlers = new Map<string, (data: unknown) => void>();
 
@@ -85,6 +90,7 @@ vi.mock('./core', async () => {
       mockProjects = next;
     },
     availableAgents: [],
+    taskSplitMode: {},
     preferUiMode: false,
     disableClaudeUiMode: false,
     get agentEnvFiles() {
@@ -2964,6 +2970,45 @@ describe('Super Productivity completion wiring', () => {
     updateTaskName('task-1', 'Renamed');
     expect(onTaskRenamed).toHaveBeenCalledWith('task-1');
   });
+
+  describe('beside the board', () => {
+    const state = () =>
+      expectDefined(core.harness, 'mock store harness').state() as unknown as Record<
+        string,
+        unknown
+      >;
+    beforeEach(() => {
+      Object.assign(state(), { activeTaskId: 'task-1', boardView: true, boardPeek: true });
+    });
+
+    it('closes the side panel once the merge lands, before the teardown', async () => {
+      mockTasks['task-1'] = { ...worktreeTask(), agentIds: ['agent-1'] };
+      const peekAtKill: unknown[] = [];
+      mockInvoke.mockImplementation((channel: string) => {
+        if (channel === IPC.KillAgent) peekAtKill.push(state().boardPeek);
+        return Promise.resolve(
+          channel === IPC.MergeTask ? { lines_added: 1, lines_removed: 0 } : undefined,
+        );
+      });
+      await mergeTask('task-1', { cleanup: true });
+      // Not in the frame the task is deleted, where the whole board would reflow at once.
+      expect(peekAtKill).toEqual([false]);
+    });
+
+    it('keeps the side panel when the merge fails', async () => {
+      mockTasks['task-1'] = worktreeTask();
+      mockInvoke.mockRejectedValue(new Error('conflict'));
+      await expect(mergeTask('task-1', { cleanup: true })).rejects.toThrow('conflict');
+      expect(state().boardPeek).toBe(true);
+    });
+
+    it('keeps the side panel when it shows another task', async () => {
+      mockTasks['task-1'] = worktreeTask();
+      state().activeTaskId = 'task-2';
+      await mergeTask('task-1', { cleanup: true });
+      expect(state().boardPeek).toBe(true);
+    });
+  });
 });
 
 describe('recordTaskMerged counts merges with cleanup, not closures', () => {
@@ -3486,5 +3531,33 @@ describe('run commands', () => {
     await closeShell('task-r', mockTasks['task-r'].shellAgentIds[0]);
     expect(runState('task-r', 'run-web')).toBeUndefined();
     expect(mockTasks['task-r'].shellAgentIds).toEqual([]);
+  });
+});
+
+describe('closing the last terminal', () => {
+  let panels: Record<string, string>;
+
+  beforeEach(() => {
+    mockInvoke.mockResolvedValue(undefined);
+    mockProjects = [{ id: 'p-c', path: '/p-c' }];
+    mockTasks['task-c'] = { projectId: 'p-c', agentIds: ['agent-c'], shellAgentIds: [] };
+    panels = {};
+    Object.assign(core.harness?.store ?? {}, { focusedPanel: panels });
+  });
+
+  afterEach(() => {
+    mockProjects = [];
+    delete mockTasks['task-c'];
+  });
+
+  it('focuses the agent, since the emptied terminal row is left out', async () => {
+    await closeShell('task-c', spawnShellForTask('task-c'));
+    expect(panels['task-c']).toMatch(/^ai-terminal/);
+  });
+
+  it('focuses the terminal row while it still holds a bookmark', async () => {
+    mockProjects[0].terminalBookmarks = [{ id: 'b1', command: 'npm test' }];
+    await closeShell('task-c', spawnShellForTask('task-c'));
+    expect(panels['task-c']).toBe('shell-toolbar:0');
   });
 });

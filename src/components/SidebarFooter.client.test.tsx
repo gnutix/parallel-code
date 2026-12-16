@@ -7,7 +7,7 @@ import { IPC } from '../../electron/ipc/channels';
 import { invoke } from '../lib/ipc';
 import { getLocalDateKey } from '../lib/date';
 import { setStore, store } from '../store/core';
-import { takeVisualizationsStopped } from '../store/visualizations';
+import { addQuickEditProject } from '../store/projects';
 import { SidebarFooter } from './SidebarFooter';
 
 const disposers: (() => void)[] = [];
@@ -84,27 +84,6 @@ describe('SidebarFooter star request', () => {
   });
 });
 
-describe('SidebarFooter visualizations entry', () => {
-  const open = (shiftKey: boolean) => {
-    mountWithMergesToday(0);
-    menuItem('Visualizations')?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
-  };
-
-  it('opens the view with its page running', () => {
-    setStore('showVisualizations', false);
-    open(false);
-    expect(store.showVisualizations).toBe(true);
-    expect(takeVisualizationsStopped()).toBe(false);
-  });
-
-  it('opens the view with its page stopped on a Shift-click', () => {
-    setStore('showVisualizations', false);
-    open(true);
-    expect(store.showVisualizations).toBe(true);
-    expect(takeVisualizationsStopped()).toBe(true);
-  });
-});
-
 describe('SidebarFooter workspace menu', () => {
   const labels = () =>
     [...document.querySelectorAll('[role="menuitem"]')].map(
@@ -114,23 +93,16 @@ describe('SidebarFooter workspace menu', () => {
   it('keeps the tools in a menu, not in the sidebar', () => {
     setStore('showSidebarTips', true);
     mountWithMergesToday(0);
-    expect(button('Arena')).toBeUndefined();
+    expect(button('Thinking')).toBeUndefined();
 
-    menuItem('Arena');
-    expect(labels()).toEqual([
-      'Phone access',
-      'Arena',
-      'Visualizations',
-      'Thinking',
-      'Contribute',
-      'Shortcuts',
-    ]);
+    menuItem('Thinking');
+    expect(labels()).toEqual(['Phone access', 'Thinking', 'Contribute', 'Shortcuts']);
   });
 
   it('leaves Shortcuts out without sidebar tips', () => {
     setStore('showSidebarTips', false);
     mountWithMergesToday(0);
-    menuItem('Arena');
+    menuItem('Thinking');
     expect(labels()).not.toContain('Shortcuts');
   });
 
@@ -158,5 +130,31 @@ describe('SidebarFooter contribute entry', () => {
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe(
       'Contribute to Parallel Code',
     );
+  });
+});
+
+describe('SidebarFooter Files entry', () => {
+  const target = { projectRoot: '/copies/a', documentPath: 'a.html', sourcePath: '/work/a.html' };
+
+  beforeEach(() => setStore('documentWorkspacesEnabled', true));
+  afterEach(() => {
+    setStore('projects', []);
+    setStore('documentWorkspacesEnabled', false);
+  });
+
+  it('stays hidden while no file opened from a task was kept', () => {
+    addQuickEditProject(target, true);
+    mountWithMergesToday(0);
+    expect(menuItem('Thinking')).toBeDefined();
+    expect(menuItem('Files')).toBeUndefined();
+  });
+
+  it('opens the list once a file is kept', () => {
+    addQuickEditProject(target, false);
+    mountWithMergesToday(0);
+
+    (menuItem('Files') as HTMLElement | undefined)?.click();
+
+    expect(document.querySelector('[role="dialog"] h2')?.textContent?.trim()).toBe('Files');
   });
 });

@@ -3,7 +3,6 @@ import {
   store,
   getMergedTasksTodayCount,
   toggleHelpDialog,
-  toggleArena,
   openThinkingSpace,
   hasAnyCoordinatorTask,
   startMCPStatusPolling,
@@ -14,18 +13,18 @@ import { invoke } from '../lib/ipc';
 import { theme } from '../lib/theme';
 import { alt, mod } from '../lib/platform';
 import { ContributeDialog } from './ContributeDialog';
+import { OpenedFilesDialog } from '../documents/OpenedFilesDialog';
+import { openedFiles } from '../store/projects';
 import { FeatureHint } from './FeatureHint';
 import { MoreMenu, type MoreMenuItem } from './chat/MoreMenu';
 import {
+  DocumentIcon,
   GitPullRequestIcon,
   IdeaIcon,
   KebabIcon,
   KeyboardIcon,
-  OrbitIcon,
   PhoneIcon,
-  ScrambleIcon,
 } from './icons';
-import { openVisualizationsStopped, toggleVisualizations } from '../store/visualizations';
 
 const REPO_URL = 'https://github.com/johannesjo/parallel-code';
 /** Merges in a day that show the app is earning its keep, so asking for a star is fair. */
@@ -35,6 +34,7 @@ const STAR_HINT_MIN_MERGES = 3;
 export function SidebarFooter(props: { onConnectPhone: () => void }) {
   const [clock, setClock] = createSignal(Date.now());
   const [showContribute, setShowContribute] = createSignal(false);
+  const [showOpenedFiles, setShowOpenedFiles] = createSignal(false);
   const dayTimer = setInterval(() => setClock(Date.now()), 60_000);
   onCleanup(() => clearInterval(dayTimer));
   const mergedTasksToday = createMemo(() => {
@@ -65,25 +65,21 @@ export function SidebarFooter(props: { onConnectPhone: () => void }) {
       run: () => props.onConnectPhone(),
     },
     {
-      label: 'Arena',
-      icon: <ScrambleIcon size={14} />,
-      title: 'Arena: run two agents on the same prompt and compare',
-      run: () => toggleArena(true),
-    },
-    {
-      label: 'Visualizations',
-      icon: <OrbitIcon size={14} />,
-      title:
-        'Visualizations: watch your agents’ work as a live map, or build your own view. Shift-click opens it without running the page.',
-      // Shift is the way back in when a page closes the view as soon as it runs.
-      run: (event) => (event?.shiftKey ? openVisualizationsStopped() : toggleVisualizations(true)),
-    },
-    {
       label: 'Thinking',
       icon: <IdeaIcon size={14} />,
       title: `Thinking tours: write an idea out card by card (${mod}+Shift+K for a new one)`,
       run: () => openThinkingSpace('list'),
     },
+    ...(store.documentWorkspacesEnabled && openedFiles().length > 0
+      ? [
+          {
+            label: 'Files',
+            icon: <DocumentIcon size={14} />,
+            title: 'Files: Markdown and HTML files you opened from a task and kept',
+            run: () => setShowOpenedFiles(true),
+          },
+        ]
+      : []),
     {
       label: 'Contribute',
       icon: <GitPullRequestIcon size={14} />,
@@ -171,6 +167,7 @@ export function SidebarFooter(props: { onConnectPhone: () => void }) {
         If Parallel Code is saving you time, a star on GitHub helps other developers find it.
       </FeatureHint>
       <ContributeDialog open={showContribute()} onClose={() => setShowContribute(false)} />
+      <OpenedFilesDialog open={showOpenedFiles()} onClose={() => setShowOpenedFiles(false)} />
     </div>
   );
 }

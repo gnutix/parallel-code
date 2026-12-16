@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js';
 import { closeDocumentWorkspace, openDocumentWorkspace } from '../documents/store';
+import { docWorkLabel } from '../documents/doc-status';
 import { documentAgentTaskId } from '../documents/task-id';
 import { store } from '../store/core';
 import { setActiveTask } from '../store/navigation';
@@ -11,7 +12,8 @@ import { BoardLane } from './board/BoardLane';
 import { createCardMenu } from './board/card-menu';
 import { openBesideBoard } from './board/TaskStatus';
 import type { MoreMenuItem } from './chat/MoreMenu';
-import { CloseIcon, DocumentIcon, MinusIcon, TerminalIcon } from './icons';
+import { DocStatusGlyph, heldDocState } from './DocStatusGlyph';
+import { CloseIcon, MinusIcon, TerminalIcon } from './icons';
 import { holdWorking } from './task-board-hold';
 
 /** Open standalone terminals in sidebar order, matching the board search. */
@@ -23,7 +25,7 @@ export function boardTerminals(query: string): Terminal[] {
     .filter((terminal) => !terminal.closingStatus && terminal.name.toLowerCase().includes(needle));
 }
 
-/** The open document workspace, matching the board search; a minimized one stays in the sidebar. */
+/** The open document workspace, matching the board search; a minimized one stays in the sidebar or under Files. */
 export function boardDocs(query: string): Project[] {
   if (!store.documentWorkspacesEnabled) return [];
   const needle = query.trim().toLowerCase();
@@ -102,7 +104,7 @@ function TerminalBoardCard(props: { terminal: Terminal }) {
 function openDocBeside(projectId: string, otherSide = false): void {
   openBesideBoard(
     documentAgentTaskId(projectId),
-    () => void openDocumentWorkspace(projectId),
+    () => void openDocumentWorkspace(projectId, { fullPage: false }),
     otherSide,
   );
 }
@@ -111,6 +113,7 @@ function openDocBeside(projectId: string, otherSide = false): void {
 function DocBoardCard(props: { project: Project }) {
   const taskId = () => documentAgentTaskId(props.project.id);
   const shown = () => store.boardPeek && store.activeTaskId === taskId();
+  const state = () => heldDocState(props.project.id);
   const menu = createCardMenu({
     label: () => `Document ${props.project.name}`,
     items: () => [
@@ -139,11 +142,11 @@ function DocBoardCard(props: { project: Project }) {
         onClick={() => openDocBeside(props.project.id)}
       >
         <span class="task-board-glyph" aria-hidden="true">
-          <DocumentIcon size={12} />
+          <DocStatusGlyph state={state()} />
         </span>
         <span class="task-board-name">{props.project.name}</span>
       </button>
-      <p class="task-board-meta">Document</p>
+      <p class="task-board-meta">{docWorkLabel(state())}</p>
       <menu.Menu />
     </li>
   );

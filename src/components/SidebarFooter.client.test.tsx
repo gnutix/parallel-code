@@ -23,6 +23,7 @@ beforeEach(() => {
   setStore('seenFeatureHints', []);
   setStore('showSidebarProgress', true);
   setStore('completedTaskDate', getLocalDateKey());
+  setStore('workspaceToolsCollapsed', false);
   setStore('remoteAccess', { enabled: false, connectedClients: 0 });
 });
 
@@ -49,13 +50,6 @@ const starTip = () =>
   );
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === label);
-/** The workspace's tools sit in a menu beside the heading. */
-const menuItem = (label: string) => {
-  document.querySelector<HTMLButtonElement>('[aria-label="Workspace actions"]')?.click();
-  return [...document.querySelectorAll('[role="menuitem"]')].find((b) =>
-    b.textContent?.startsWith(label),
-  );
-};
 
 describe('SidebarFooter star request', () => {
   it('waits for the third merge of the day', () => {
@@ -84,39 +78,37 @@ describe('SidebarFooter star request', () => {
   });
 });
 
-describe('SidebarFooter workspace menu', () => {
-  const labels = () =>
-    [...document.querySelectorAll('[role="menuitem"]')].map(
-      (item) => item.querySelector('.chat-menu-label')?.textContent,
-    );
+describe('SidebarFooter workspace heading', () => {
+  const tools = () => document.getElementById('sidebar-workspace-tools');
+  const folded = () => tools()?.closest('[inert]') !== null;
+  const headingDot = () => document.querySelector('h2 [aria-label="Phone connected"]');
 
-  it('keeps the tools in a menu, not in the sidebar', () => {
-    setStore('showSidebarTips', true);
+  it('starts open and folds the tools out of reach', () => {
     mountWithMergesToday(0);
-    expect(button('Thinking')).toBeUndefined();
+    const heading = button('Workspace');
+    expect(heading?.getAttribute('aria-expanded')).toBe('true');
+    expect(folded()).toBe(false);
 
-    menuItem('Thinking');
-    expect(labels()).toEqual(['Phone access', 'Thinking', 'Contribute', 'Shortcuts']);
+    heading?.click();
+    expect(store.workspaceToolsCollapsed).toBe(true);
+    expect(heading?.getAttribute('aria-expanded')).toBe('false');
+    expect(folded()).toBe(true);
+
+    heading?.click();
+    expect(store.workspaceToolsCollapsed).toBe(false);
+    expect(folded()).toBe(false);
   });
 
-  it('leaves Shortcuts out without sidebar tips', () => {
-    setStore('showSidebarTips', false);
-    mountWithMergesToday(0);
-    menuItem('Thinking');
-    expect(labels()).not.toContain('Shortcuts');
-  });
-
-  it('opens phone access from the menu and shows a connected phone beside the heading', () => {
-    const onConnectPhone = vi.fn();
+  it('moves the connected phone dot to the heading while folded', () => {
     setStore('remoteAccess', { enabled: true, connectedClients: 1 });
-    setStore('completedTaskCount', 0);
-    const host = document.createElement('div');
-    document.body.append(host);
-    disposers.push(render(() => <SidebarFooter onConnectPhone={onConnectPhone} />, host));
+    mountWithMergesToday(0);
+    expect(headingDot()).toBeNull();
 
-    expect(document.querySelector('[aria-label="Phone connected"]')).not.toBeNull();
-    (menuItem('Phone access') as HTMLElement | undefined)?.click();
-    expect(onConnectPhone).toHaveBeenCalledOnce();
+    button('Workspace')?.click();
+    expect(headingDot()).not.toBeNull();
+
+    setStore('remoteAccess', 'connectedClients', 0);
+    expect(headingDot()).toBeNull();
   });
 });
 
@@ -125,7 +117,7 @@ describe('SidebarFooter contribute entry', () => {
     setStore('showSidebarTips', false);
     mountWithMergesToday(0);
 
-    (menuItem('Contribute') as HTMLElement | undefined)?.click();
+    button('Contribute')?.click();
 
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe(
       'Contribute to Parallel Code',
@@ -145,15 +137,14 @@ describe('SidebarFooter Files entry', () => {
   it('stays hidden while no file opened from a task was kept', () => {
     addQuickEditProject(target, true);
     mountWithMergesToday(0);
-    expect(menuItem('Thinking')).toBeDefined();
-    expect(menuItem('Files')).toBeUndefined();
+    expect(button('Files')).toBeUndefined();
   });
 
   it('opens the list once a file is kept', () => {
     addQuickEditProject(target, false);
     mountWithMergesToday(0);
 
-    (menuItem('Files') as HTMLElement | undefined)?.click();
+    button('Files')?.click();
 
     expect(document.querySelector('[role="dialog"] h2')?.textContent?.trim()).toBe('Files');
   });

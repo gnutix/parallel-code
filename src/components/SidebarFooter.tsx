@@ -4,6 +4,7 @@ import {
   getMergedTasksTodayCount,
   toggleHelpDialog,
   openThinkingSpace,
+  setWorkspaceToolsCollapsed,
   hasAnyCoordinatorTask,
   startMCPStatusPolling,
   stopMCPStatusPolling,
@@ -16,12 +17,11 @@ import { ContributeDialog } from './ContributeDialog';
 import { OpenedFilesDialog } from '../documents/OpenedFilesDialog';
 import { openedFiles } from '../store/projects';
 import { FeatureHint } from './FeatureHint';
-import { MoreMenu, type MoreMenuItem } from './chat/MoreMenu';
 import {
+  ChevronDownAltIcon,
   DocumentIcon,
   GitPullRequestIcon,
   IdeaIcon,
-  KebabIcon,
   KeyboardIcon,
   PhoneIcon,
 } from './icons';
@@ -55,50 +55,6 @@ export function SidebarFooter(props: { onConnectPhone: () => void }) {
 
   onCleanup(() => stopMCPStatusPolling());
 
-  const menuItems = (): MoreMenuItem[] => [
-    {
-      label: 'Phone access',
-      icon: <PhoneIcon size={14} />,
-      title: phoneConnected()
-        ? 'Phone connected: manage remote access'
-        : 'Connect a phone for remote access',
-      run: () => props.onConnectPhone(),
-    },
-    {
-      label: 'Thinking',
-      icon: <IdeaIcon size={14} />,
-      title: `Thinking tours: write an idea out card by card (${mod}+Shift+K for a new one)`,
-      run: () => openThinkingSpace('list'),
-    },
-    ...(store.documentWorkspacesEnabled && openedFiles().length > 0
-      ? [
-          {
-            label: 'Files',
-            icon: <DocumentIcon size={14} />,
-            title: 'Files: Markdown and HTML files you opened from a task and kept',
-            run: () => setShowOpenedFiles(true),
-          },
-        ]
-      : []),
-    {
-      label: 'Contribute',
-      icon: <GitPullRequestIcon size={14} />,
-      title: 'Contribute to Parallel Code: pick an upstream issue and work on it as a task',
-      run: () => setShowContribute(true),
-    },
-    ...(store.showSidebarTips
-      ? [
-          {
-            label: 'Shortcuts',
-            icon: <KeyboardIcon size={14} />,
-            title: `Keyboard shortcuts (${mod}+/). Switch panels with ${alt}+Arrows.`,
-            hint: `${mod} /`,
-            run: () => toggleHelpDialog(true),
-          },
-        ]
-      : []),
-  ];
-
   const mcpOk = () => store.mcpStatus.running;
   let mergedStat: HTMLDivElement | undefined;
 
@@ -119,23 +75,104 @@ export function SidebarFooter(props: { onConnectPhone: () => void }) {
         </div>
       </Show>
 
-      <div class="sidebar-footer-header">
-        <h2 class="sidebar-footer-heading">Workspace</h2>
-        <Show when={phoneConnected()}>
-          <span
-            class="sidebar-footer-connected-dot"
-            role="img"
-            aria-label="Phone connected"
-            title="Phone connected"
-          />
-        </Show>
-        <MoreMenu
-          items={menuItems()}
-          label="Workspace actions"
-          icon={<KebabIcon size={14} />}
-          iconOnly
-          class="sidebar-footer-menu"
-        />
+      <div class="sidebar-footer-tools">
+        <h2 class="sidebar-footer-heading">
+          <button
+            type="button"
+            class="projects-toggle sidebar-footer-toggle"
+            onClick={() => setWorkspaceToolsCollapsed(!store.workspaceToolsCollapsed)}
+            aria-expanded={!store.workspaceToolsCollapsed}
+            aria-controls="sidebar-workspace-tools"
+            title={
+              store.workspaceToolsCollapsed ? 'Expand workspace tools' : 'Collapse workspace tools'
+            }
+          >
+            <ChevronDownAltIcon size={16} />
+            <span>Workspace</span>
+            {/* The Phone access row shows this while it is in view. */}
+            <Show when={store.workspaceToolsCollapsed && phoneConnected()}>
+              <span
+                class="sidebar-footer-connected-dot"
+                role="img"
+                aria-label="Phone connected"
+                title="Phone connected"
+              />
+            </Show>
+          </button>
+        </h2>
+        <div
+          class="projects-collapser"
+          classList={{ 'is-collapsed': store.workspaceToolsCollapsed }}
+          inert={store.workspaceToolsCollapsed}
+        >
+          <div class="projects-clip">
+            <div id="sidebar-workspace-tools" class="sidebar-footer-actions">
+              <button
+                onClick={() => props.onConnectPhone()}
+                title={
+                  phoneConnected()
+                    ? 'Phone connected: manage remote access'
+                    : 'Connect a phone for remote access'
+                }
+                type="button"
+                class="sidebar-footer-action"
+                aria-label={
+                  phoneConnected() ? 'Phone connected: manage remote access' : 'Connect phone'
+                }
+              >
+                <PhoneIcon size={14} />
+                <span>Phone access</span>
+                <Show when={phoneConnected()}>
+                  <span class="sidebar-footer-connected-dot" aria-hidden="true" />
+                </Show>
+              </button>
+              <button
+                onClick={() => openThinkingSpace('list')}
+                title={`Thinking tours: write an idea out card by card (${mod}+Shift+K for a new one)`}
+                type="button"
+                class="sidebar-footer-action"
+              >
+                <IdeaIcon size={14} />
+                Thinking
+              </button>
+              <Show when={store.documentWorkspacesEnabled && openedFiles().length > 0}>
+                <button
+                  onClick={() => setShowOpenedFiles(true)}
+                  title="Files: Markdown and HTML files you opened from a task and kept"
+                  type="button"
+                  class="sidebar-footer-action"
+                >
+                  <DocumentIcon size={14} />
+                  Files
+                </button>
+              </Show>
+              <button
+                onClick={() => setShowContribute(true)}
+                title="Contribute to Parallel Code: pick an upstream issue and work on it as a task"
+                type="button"
+                class="sidebar-footer-action"
+              >
+                <GitPullRequestIcon size={14} />
+                Contribute
+              </button>
+
+              <Show when={store.showSidebarTips}>
+                <button
+                  type="button"
+                  class="sidebar-footer-action sidebar-footer-shortcuts"
+                  onClick={() => toggleHelpDialog(true)}
+                  title={`Keyboard shortcuts (${mod}+/). Switch panels with ${alt}+Arrows.`}
+                >
+                  <span class="sidebar-footer-action-label">
+                    <KeyboardIcon size={14} />
+                    Shortcuts
+                  </span>
+                  <kbd>{mod} /</kbd>
+                </button>
+              </Show>
+            </div>
+          </div>
+        </div>
       </div>
 
       <Show when={store.showSidebarProgress && mergedTasksToday() > 0}>

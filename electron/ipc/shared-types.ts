@@ -514,6 +514,32 @@ export type UsageResult =
   /** Transient failure — the renderer keeps its last good snapshot. */
   | { status: 'error'; message: string };
 
+/** A Claude login the user's `claude-account` command keeps under a name. */
+export interface ClaudeAccount {
+  name: string;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  /** Its login is stored, so the computer's sessions can be switched to it. */
+  canSwitch: boolean;
+  /** The login Claude Code sessions use now. */
+  current: boolean;
+}
+
+/** A switch the command will make by itself. */
+export interface ClaudeAccountSwitch {
+  name: string;
+  /** Unix ms. */
+  at: number;
+}
+
+export type ClaudeAccountsResult =
+  | { status: 'ok'; accounts: ClaudeAccount[]; scheduled: ClaudeAccountSwitch | null }
+  /** No `claude-account` command on PATH: the switcher stays hidden. */
+  | { status: 'unavailable' }
+  /** The command failed or refused; the renderer keeps its last list. */
+  | { status: 'error'; message: string };
+
 /** One OS process in the resources panel. */
 export interface ResourceProcess {
   pid: number;

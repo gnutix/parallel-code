@@ -248,6 +248,21 @@ export function seedClaudeUsageReport(): void {
   if (fetcher) void fetcher();
 }
 
+/**
+ * Drops the kept windows because the Claude login changed: they are another
+ * account's. The meter hides until a session reports under the new login, and
+ * a live chat is asked for its report at once.
+ */
+export function forgetClaudeUsage(now = Date.now()): void {
+  if (!latest) return;
+  latest = null;
+  lastNoticeAt = now;
+  changeListeners.forEach((listener) => listener());
+  clearTimeout(catchUp);
+  catchUp = undefined;
+  fetchNow(now);
+}
+
 /** Forgets the last report, the fetch schedule and the listeners. For tests. */
 export function resetClaudeUsage(): void {
   latest = null;

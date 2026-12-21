@@ -5908,6 +5908,155 @@ html[data-look='islands-light'] .window-title-icon {
   white-space: nowrap;
 }
 
+/* The Claude account every session uses: the last row of the sidebar. */
+.sidebar-footer-account {
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sidebar-footer-account-name {
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The plan, or the switch that is coming: cut short rather than wrapped, so
+   the row keeps its height when a switch is scheduled. */
+.sidebar-footer-account-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+
+.account-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.account-menu-heading {
+  padding: 5px 8px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+.account-menu-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-menu-row:disabled {
+  color: var(--fg-muted);
+  cursor: default;
+}
+
+.account-menu-check {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 12px;
+  /* Centred on the row's first line. */
+  height: 1lh;
+  align-items: center;
+  color: var(--success);
+}
+
+.account-menu-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.account-menu-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+
+.account-menu-separator {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-subtle);
+}
+
+.account-menu-hint {
+  padding: 4px 8px 5px 26px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-subtle);
+}
+
+.account-later {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.account-later-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.account-later-fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px 12px;
+  font-size: 14px;
+  color: var(--fg-muted);
+}
+
+.account-later-fields input[type='time'] {
+  justify-self: start;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+}
+
+.account-later-fields input[type='time']:focus-visible {
+  border-color: var(--border-focus);
+  outline: none;
+}
+
+.account-later-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+
 /* Understanding tour */
 
 /* The tour is one card on a dark room: the dialog panel is transparent and

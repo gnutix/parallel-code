@@ -35,6 +35,7 @@ docs/*
 !docs/kanban.md
 !docs/features.md
 !docs/custom-agents.md
+!docs/claude-accounts.md
 !docs/phone.md
 !docs/market/
 !docs/cards.md

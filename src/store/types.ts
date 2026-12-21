@@ -22,6 +22,8 @@ import type { CanvasView } from '../../electron/shared/canvas-view';
 import type { CanvasTaskLink, CanvasTaskSource } from '../lib/canvas-task-links';
 import type {
   AgentDef,
+  ClaudeAccount,
+  ClaudeAccountSwitch,
   CreditUsage,
   UsageProvider,
   UsageWindow,
@@ -860,6 +862,15 @@ export interface UsageState {
   error: string | null;
 }
 
+export interface ClaudeAccountsState {
+  /** `unavailable` means no `claude-account` command: the switcher hides. */
+  status: 'idle' | 'ok' | 'unavailable';
+  accounts: ClaudeAccount[];
+  scheduled: ClaudeAccountSwitch | null;
+  /** A switch, or the cancelling of one, is under way. */
+  busy: boolean;
+}
+
 // Panel cell IDs. Shell terminals use "shell:0", "shell:1", etc.
 // Shell toolbar buttons use "shell-toolbar:0", "shell-toolbar:1", etc.
 export type PanelId = string;
@@ -1106,4 +1117,5 @@ export interface AppStore {
   reviewModel: ReviewModelSettings;
   mcpStatus: MCPStatus;
   usage: Record<UsageProvider, UsageState>;
+  claudeAccounts: ClaudeAccountsState;
 }

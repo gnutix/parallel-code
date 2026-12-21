@@ -22,6 +22,7 @@ import {
   documentFocused,
   projectPageOpen,
   sidebarShown,
+  withViewTransitionOffBoard,
 } from './store/project-pages';
 import { boardChatHasFocus, boardChatOpen, closeBoardChat } from './store/board-chat';
 import { closeProjectThread, syncThreadWithActive } from './store/project-thread';
@@ -34,8 +35,6 @@ import '@fontsource/sora/400.css';
 import '@fontsource/sora/500.css';
 import '@fontsource/sora/600.css';
 import '@fontsource/sora/700.css';
-import '@fontsource/space-grotesk/500.css';
-import '@fontsource/space-grotesk/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import './styles.css';
@@ -65,6 +64,7 @@ import { HtmlPageViewer } from './components/HtmlPageViewer';
 import { IdeaDialog, toggleIdeaDialog } from './components/IdeaDialog';
 import { PromptPeek } from './components/PromptPeek';
 import { syncAttentionBadge } from './lib/attention-badge';
+import { SnoozeUntilTaskDialog } from './components/SnoozeUntilTaskDialog';
 import { TaskSwitcher } from './components/TaskSwitcher';
 import { SettingsDialog } from './components/SettingsDialog';
 import { WindowTitleBar } from './components/WindowTitleBar';
@@ -109,7 +109,7 @@ import {
   validateProjectPaths,
   setPlanContent,
   setDockerAvailable,
-  setWorkspaceView,
+  switchWorkspaceView,
   toggleBoardView,
   workspaceView,
   workspaceViewTransitionTypes,
@@ -154,20 +154,19 @@ import { applyAppearanceMode, markCustomThemesReady, loadCustomThemes } from './
 import { isMac } from './lib/platform';
 import { createCtrlWheelZoomHandler } from './lib/wheelZoom';
 import { redrawAllTerminals } from './lib/terminalFitManager';
-import { withViewTransition } from './lib/viewTransition';
+import { withViewTransition, withoutViewTransition } from './lib/viewTransition';
 import { isOnDocumentFrame } from './lib/document-frame';
 import { isDocumentAgentTaskId } from './documents/agent-task';
 import { isHiddenAgentTaskId } from './documents/task-id';
 import {
   closeDocumentReview,
   closeDocumentWorkspace,
-  leaveDocumentFocus,
-  viewAfterDocumentFocus,
   documentStore,
   inlineReview,
   initDocumentListeners,
   setDocumentComposerDraft,
   setDocumentSelection,
+  switchOutOfDocumentFocus,
 } from './documents/store';
 import { startTransientQuickEdits } from './documents/transient-quick-edit';
 import {
@@ -781,7 +780,7 @@ function App() {
         const selected = await choice(
           `You have ${countLabel}. They can be restored on app restart. Kill them and quit, keep them alive in the background, or cancel?`,
           {
-            title: 'Running Terminals',
+            title: 'Running terminals',
             kind: 'warning',
             buttons: [...CLOSE_DIALOG_BUTTONS],
             defaultId: 2,
@@ -868,17 +867,14 @@ function App() {
       createTerminal: (e) => {
         if (e.repeat) return;
         // On the board the new terminal opens in its side panel, not the tiled view.
-        if (boardShown()) openBesideBoard(null, createTerminal);
+        if (boardShown()) openBesideBoard(createTerminal);
         else createTerminal();
       },
-      newTask: () => withViewTransition(() => toggleNewTaskPanel(true)),
+      newTask: () => withViewTransitionOffBoard(() => toggleNewTaskPanel(true)),
       addIdea: () => toggleIdeaDialog(),
       toggleSidebar: () => toggleSidebar(),
-      toggleFocusMode: () => {
-        const next = workspaceView() === 'focus' ? 'tiles' : 'focus';
-        withViewTransition(() => setWorkspaceView(next), workspaceViewTransitionTypes(next));
-      },
-      toggleBoardView: () => withViewTransition(toggleBoardView),
+      toggleFocusMode: () => switchWorkspaceView(workspaceView() === 'focus' ? 'tiles' : 'focus'),
+      toggleBoardView: () => toggleBoardView(),
       toggleGitHubIssues: () => toggleGitHubIssues(),
       toggleProjectChat: () => toggleProjectChat(),
       openNextAttentionTask: (e) => cycleForward(e),
@@ -916,12 +912,7 @@ function App() {
             setDocumentComposerDraft(null);
             return;
           }
-          if (documentFocused()) {
-            withViewTransition(
-              leaveDocumentFocus,
-              workspaceViewTransitionTypes(viewAfterDocumentFocus()),
-            );
-          }
+          if (documentFocused()) switchOutOfDocumentFocus();
           return;
         }
         if (store.showHelpDialog) {
@@ -943,10 +934,9 @@ function App() {
           else if (store.boardPeek) closeSidePanel();
           else if (projectThreadId()) closeProjectThread();
           // A plan steps back to its project's running tasks before the board closes.
-          else if (store.kanbanProjectId) withViewTransition(showPlanTasks);
-          // closeBoard, not a toggle: the update runs a frame later, so a
-          // repeated Escape would otherwise reopen the board.
-          else withViewTransition(closeBoard);
+          else if (store.kanbanProjectId) withoutViewTransition(showPlanTasks);
+          // closeBoard, not a toggle, so a repeated Escape never reopens the board.
+          else withoutViewTransition(closeBoard);
           return;
         }
         // The task Project chat opened beside the project page closes first.
@@ -1214,10 +1204,7 @@ function App() {
                 !isOnDocumentFrame(e.currentTarget, e.target)
               )
                 return;
-              withViewTransition(
-                leaveDocumentFocus,
-                workspaceViewTransitionTypes(viewAfterDocumentFocus()),
-              );
+              switchOutOfDocumentFocus();
             }}
             style={{
               display:
@@ -1249,6 +1236,7 @@ function App() {
         <PromptPeek />
         <HelpDialog open={store.showHelpDialog} onClose={() => toggleHelpDialog(false)} />
         <TaskCycleList />
+        <SnoozeUntilTaskDialog />
         <TaskSwitcher
           open={taskSwitcherOpen()}
           onClose={() => setTaskSwitcherOpen(false)}

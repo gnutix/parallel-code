@@ -221,6 +221,8 @@ describe('listSessionsForCwd', () => {
     expect((await scan())[0]?.title).toBe('Second');
   });
 
+  // ~3,000 sequential file operations: ~2s on an idle machine, past the 5s
+  // default when the full suite saturates the CPU.
   it('bounds both caches and reuses records and titles that remain cached', async () => {
     await Promise.all(
       Array.from({ length: 801 }, (_, index) =>
@@ -239,7 +241,7 @@ describe('listSessionsForCwd', () => {
     open.mockClear();
     expect(await listSessionsForCwd(CWD, { ...options, maxCodexFiles: 1 })).toHaveLength(1);
     expect(open).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 
   it('evicts stale records and titles when a transcript stat fails', async () => {
     const file = await writeCodex(CWD, ID_B, '01', [codexUserTurn('Original title')]);
@@ -247,8 +249,19 @@ describe('listSessionsForCwd', () => {
     await fs.utimes(file, timestamp, timestamp);
     expect((await scan())[0]?.title).toBe('Original title');
 
-    const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(new Error('transcript disappeared'));
+    // Fail only this test's transcript, once: a still-running scan from an
+    // earlier timed-out test must not consume the rejection.
+    const realStat = fs.stat.bind(fs);
+    let failed = false;
+    const stat = vi.spyOn(fs, 'stat').mockImplementation((target, ...rest) => {
+      if (!failed && target === file) {
+        failed = true;
+        return Promise.reject(new Error('transcript disappeared'));
+      }
+      return realStat(target, ...rest);
+    });
     await expect(scan()).resolves.toEqual([]);
+    expect(failed).toBe(true);
     stat.mockRestore();
 
     await fs.writeFile(

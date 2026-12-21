@@ -25,11 +25,13 @@ import {
 } from './pty.js';
 import { resolveClipboardPaste } from './clipboard-paste.js';
 import { listSiblingImageNames, readImageDataUrl } from './image-file.js';
+import { readTaskFile } from '../remote/task-file.js';
 import { listTaskImages, readTaskImage, taskImageError } from '../remote/task-image.js';
 import { openHtmlPage } from '../html-page/register.js';
 import { loadEnvFile } from './env-file.js';
 import { registerAttentionHandlers } from './register-attention.js';
 import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
+import { withAddDirMemory } from './add-dir-launch.js';
 import { setProjectWorktreeSettings } from './project-worktree.js';
 import { getResourceSnapshot } from './resources.js';
 import { taskCpuLimit } from '../task-cpu/controller.js';
@@ -39,6 +41,7 @@ import { appendGitInfoExcludeBlock, isTrackedByGit } from './git-exclude.js';
 import {
   spawnAgent,
   writeToAgent,
+  writeDocumentPrompt,
   resizeAgent,
   pauseAgent,
   resumeAgent,
@@ -188,6 +191,7 @@ import {
   getUncommittedChangedFilesWithNested,
   getUncommittedFileDiffsWithNested,
 } from './nested-repos.js';
+import { getExtraFolderChanges } from './extra-folder-changes.js';
 import { createPrTask, createTask, deleteTask } from './tasks.js';
 import { taskStartPoint } from './git-start-point.js';
 import { settleWorktreeIntents } from './worktree-intents.js';
@@ -253,7 +257,7 @@ import { listSessionsForCwd } from '../sessions/scan.js';
 import { validateBranchName as sharedValidateBranchName, validateUUID } from '../mcp/validation.js';
 import { debug as logDebug, warn as logWarn, errMessage } from '../log.js';
 import { getMCPRemoteServerUrl, detectStaleDockerMCPUrl } from '../mcp/config.js';
-import { crossProjectTaskDialog } from '../mcp/cross-project-tasks.js';
+import { crossProjectCreateDialog } from '../mcp/cross-project-creates.js';
 import { redactServerUrl } from '../remote/server.js';
 import { readTailscaleState } from '../remote/tailscale-status.js';
 
@@ -584,6 +588,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
       assertOptionalBoolean(args.skipPermissions, 'skipPermissions');
       assertOptionalBoolean(args.consultTools, 'consultTools');
       if (args.extraArgs !== undefined) assertStringArray(args.extraArgs, 'extraArgs');
+      if (args.extraFolders !== undefined) {
+        assertStringArray(args.extraFolders, 'extraFolders');
+        for (const folder of args.extraFolders) validatePath(folder, 'extraFolders');
+      }
       if (args.permissionMode !== undefined && !isChatPermissionMode(args.permissionMode))
         throw new Error('Invalid permission mode.');
       // Full ids such as claude-opus-5-5 come from an agent's own args, so no alias list here.
@@ -613,10 +621,16 @@ export function registerAllHandlers(win: BrowserWindow): void {
           model: args.model,
           effort: args.effort,
           extraArgs: args.extraArgs,
-          env: buildPtySpawnEnv(
-            {},
-            args.envFile ? loadEnvFile(args.envFile) : {},
-            projectAgentEnv(args.projectId),
+          extraFolders: args.extraFolders,
+          env: withAddDirMemory(
+            buildPtySpawnEnv(
+              {},
+              args.envFile ? loadEnvFile(args.envFile) : {},
+              projectAgentEnv(args.projectId),
+            ),
+            command,
+            // The SDK hands each additional directory to the CLI as these flags.
+            (args.extraFolders ?? []).flatMap((folder: string) => ['--add-dir', folder]),
           ),
         },
         (state) => {
@@ -716,6 +730,13 @@ export function registerAllHandlers(win: BrowserWindow): void {
   // --- Remote access state ---
   // Keep development phone access and coordinator ports separate from the installed app.
   const defaultRemotePort = app.isPackaged ? 7777 : 8777;
+  // Read and create confirmations queue separately; native dialogs must not stack on top.
+  let dialogQueue: Promise<unknown> = Promise.resolve();
+  const oneDialogAtATime = <T>(show: () => Promise<T>): Promise<T> => {
+    const shown = dialogQueue.then(show);
+    dialogQueue = shown.catch(() => undefined);
+    return shown;
+  };
   const mcp = createMcpRuntime({
     notify,
     defaultPort: defaultRemotePort,
@@ -741,41 +762,36 @@ export function registerAllHandlers(win: BrowserWindow): void {
     // Up to 30 in-memory merges in a large repository can take a while.
     mergeImpact: (request) =>
       callRenderer<unknown>(IPC.MCP_MergeImpactRequest, { ...request }, 60_000),
-    confirmCrossProjectRead: async (request) => {
-      if (win.isDestroyed()) throw new Error('Desktop app is not available');
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question',
-        title: 'Allow reading another project?',
-        message: `An agent in project "${request.projectName}" wants to read tasks in project "${request.targetProjectName}".`,
-        // Task names can come from agents, so the name stays out of the headline the user acts on.
-        detail: `Asking task: ${request.taskName.slice(0, 80)}\n\nIf you allow it, this agent session can read the output and diffs of that project’s top-level tasks until the session ends. It cannot send them prompts or change anything there.`,
-        buttons: ['Allow', 'Deny'],
-        // Deny is the default: Enter or Escape on an unexpected dialog must not grant access.
-        defaultId: 1,
-        cancelId: 1,
-      });
-      return response === 0;
-    },
-    listProjects: async () =>
-      (
-        await callRenderer<Array<{ id: string; name: string; path: string }>>(
-          IPC.MCP_ListProjectsRequest,
-          {},
-        )
-      ).map(({ id, name, path: projectPath }) => ({ id, name, path: projectPath })),
-    confirmCrossProjectTask: async (request) => {
-      if (win.isDestroyed()) throw new Error('Desktop app is not available');
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question',
-        title: 'Create a task in another project?',
-        ...crossProjectTaskDialog(request),
-        buttons: ['Create task', 'Deny'],
-        // Deny is the default: Enter or Escape on an unexpected dialog must not start work.
-        defaultId: 1,
-        cancelId: 1,
-      });
-      return response === 0;
-    },
+    confirmCrossProjectRead: (request) =>
+      oneDialogAtATime(async () => {
+        if (win.isDestroyed()) throw new Error('Desktop app is not available');
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          title: 'Allow reading another project?',
+          message: `An agent in project "${request.projectName}" wants to read tasks in project "${request.targetProjectName}".`,
+          // Task names can come from agents, so the name stays out of the headline the user acts on.
+          detail: `Asking task: ${request.taskName.slice(0, 80)}\n\nIf you allow it, this agent session can read the output and diffs of that project’s top-level tasks until the session ends. It cannot send them prompts or change anything there.`,
+          buttons: ['Allow', 'Deny'],
+          // Deny is the default: Enter or Escape on an unexpected dialog must not grant access.
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return response === 0;
+      }),
+    confirmCrossProjectCreate: (request) =>
+      oneDialogAtATime(async () => {
+        if (win.isDestroyed()) throw new Error('Desktop app is not available');
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          title: 'Allow starting a task in another project?',
+          ...crossProjectCreateDialog(request),
+          buttons: ['Allow', 'Deny'],
+          // Deny is the default: Enter or Escape on an unexpected dialog must not grant access.
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return response === 0;
+      }),
     projectDockerImage: async (projectRoot) =>
       path.isAbsolute(projectRoot) ? projectDockerImage(projectRoot) : null,
   });
@@ -1056,6 +1072,15 @@ export function registerAllHandlers(win: BrowserWindow): void {
       assertString(args.taskId, 'taskId');
       if (mcp.coordinator()?.isAutomationWriteInFlight(args.taskId)) return false;
     }
+    if (args.documentPrompt === true) {
+      assertString(args.taskId, 'taskId');
+      return writeDocumentPrompt(
+        args.taskId,
+        args.agentId,
+        args.data,
+        () => mcp.coordinator()?.isAutomationWriteInFlight(args.taskId) ?? false,
+      );
+    }
     return writeToAgent(args.agentId, args.data, args.stopOnQuestion === true);
   });
   registerAttentionHandlers(
@@ -1321,6 +1346,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     const teardownScript = optionalWorktreeScript(args.teardownScript, 'teardownScript');
     if (args.agentIds !== undefined) assertStringArray(args.agentIds, 'agentIds');
     assertOptionalString(args.projectId, 'projectId');
+    assertOptionalString(args.taskId, 'taskId');
     await delegation.assertDirectMergeAllowed(projectRoot, branchName, args.cleanup ?? false);
     const baseBranch = optionalBaseBranch(args);
     const worktreePath = optionalWorktreePath(args);
@@ -1359,6 +1385,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
         worktreePath: target,
         projectRoot,
         script: teardownScript,
+        taskId: args.taskId,
         env: {
           ...projectAgentEnv(args.projectId),
           ...buildWorktreeScriptEnv({ projectRoot, worktreePath: target, branchName }),
@@ -1413,6 +1440,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
   });
   ipcMain.handle(IPC.GetNestedRepos, (_e, args) => {
     return findNestedRepos(worktreePathArg(args));
+  });
+  ipcMain.handle(IPC.GetExtraFolderChanges, (_e, args) => {
+    return getExtraFolderChanges(absolutePathArg(args, 'folder'));
   });
   ipcMain.handle(IPC.GetCoverageSummary, async (_e, args) => {
     validatePath(args.repoRoot, 'repoRoot');
@@ -1629,6 +1659,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return verificationRunner.start({
       // Check-suite checks have their own keys so they never cancel a manual run.
       key: args.checkSuite ? suiteRunKey(args.taskId, args.checkId) : args.taskId,
+      taskId: args.taskId,
       expectedHeadSha: args.expectedHeadSha,
       lowPriority: args.lowPriority === true,
       worktreePath,
@@ -1666,6 +1697,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       throw new Error("A Docker task's checks run only when you ask for them.");
     return runCardCheck(verificationRunner, {
       key: cardRunKey(args.taskId, args.cardId),
+      taskId: args.taskId,
       worktreePath,
       command: args.command,
       mode: args.mode,
@@ -1742,11 +1774,13 @@ export function registerAllHandlers(win: BrowserWindow): void {
     const worktreePath = worktreePathArg(args);
     const branchName = args.branchName ? branchNameArg(args) : undefined;
     assertOptionalString(args.projectId, 'projectId');
+    assertOptionalString(args.taskId, 'taskId');
     validateWorktreeScript(args.script, 'script');
     const result = await runWorktreeScript({
       worktreePath,
       projectRoot,
       script: args.script,
+      taskId: args.taskId,
       env: {
         ...projectAgentEnv(args.projectId),
         ...buildWorktreeScriptEnv({ projectRoot, worktreePath, branchName }),
@@ -1785,6 +1819,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       throw new Error('Invalid code Q&A reasoning level');
     assertOptionalString(args.envFile, 'envFile');
     assertOptionalString(args.projectId, 'projectId');
+    assertOptionalString(args.taskId, 'taskId');
     askAboutCode(win, {
       purpose: args.purpose,
       requestId: args.requestId,
@@ -1796,6 +1831,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       effort: args.effort,
       envFile: args.envFile,
       projectId: args.projectId,
+      taskId: args.taskId,
     });
   });
 
@@ -2078,7 +2114,15 @@ export function registerAllHandlers(win: BrowserWindow): void {
     if (args?.directory) properties.push('openDirectory');
     else properties.push('openFile');
     if (args?.multiple) properties.push('multiSelections');
-    const result = await dialog.showOpenDialog(win, { properties, defaultPath: lastDialogDir });
+    // The formats the document workspace renders; see isDocument in documents/setup.ts.
+    const filters = args?.documents
+      ? [{ name: 'Documents', extensions: ['md', 'markdown', 'html', 'htm'] }]
+      : undefined;
+    const result = await dialog.showOpenDialog(win, {
+      properties,
+      defaultPath: lastDialogDir,
+      filters,
+    });
     if (result.canceled) return null;
     if (result.filePaths[0]) lastDialogDir = path.dirname(result.filePaths[0]);
     return args?.multiple ? result.filePaths : (result.filePaths[0] ?? null);
@@ -2261,6 +2305,12 @@ export function registerAllHandlers(win: BrowserWindow): void {
       const folder = await taskFolder(taskId);
       return readTaskImage(folder, filePath).catch((err: unknown) => {
         throw new Error(taskImageError(err));
+      });
+    },
+    getTaskFile: async (taskId: string, filePath: string) => {
+      const folder = await taskFolder(taskId);
+      return readTaskFile(folder, filePath).catch((err: unknown) => {
+        throw new Error(taskImageError(err, 'Could not read the file'));
       });
     },
     listTaskImages: async (taskId: string) => {

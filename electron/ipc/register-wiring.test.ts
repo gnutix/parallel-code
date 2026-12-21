@@ -93,7 +93,6 @@ const NOT_HANDLED_HERE: readonly string[] = [
   IPC.MCP_MergeImpactRequest,
   IPC.MemoryChanged,
   IPC.MCP_CreateIndependentTaskRequest,
-  IPC.MCP_ListProjectsRequest,
   IPC.MCP_ImportWorktreeRequest,
   IPC.MCP_ReadMindMapRequest,
   IPC.MCP_ReadReasoningRequest,
@@ -266,6 +265,21 @@ describe('DialogOpen', () => {
     await open?.(undefined, {});
 
     expect(defaultPaths()).toEqual([undefined, '/home/u/code', '/home/u/code']);
+  });
+
+  it('offers only Markdown and HTML when picking a document', async () => {
+    register();
+    const open = handlers.get(IPC.DialogOpen);
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    await open?.(undefined, { documents: true });
+    await open?.(undefined, {});
+
+    const filters = showOpenDialog.mock.calls.map(([, opts]) => opts.filters);
+    expect(filters).toEqual([
+      [{ name: 'Documents', extensions: ['md', 'markdown', 'html', 'htm'] }],
+      undefined,
+    ]);
   });
 });
 

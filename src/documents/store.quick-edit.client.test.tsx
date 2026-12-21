@@ -6,15 +6,17 @@ import {
   closeDocumentWorkspace,
   documentStore,
   editAsDocument,
-  editPageAsDocument,
   initDocumentListeners,
   leaveDocumentFocus,
   openDocumentWorkspace,
   openQuickEdit,
+  prepareDocumentForAgent,
+  markDocumentPromptUsed,
   refreshDocumentSnapshot,
+  retryQuickEditSync,
   setDocumentComposerDraft,
+  switchOutOfDocumentFocus,
   toggleDocumentFocus,
-  takeEditingOnOpen,
 } from './store';
 import { registerMarkdownEditor, takeEditOnOpen } from './markdown-editing';
 import { viewedHtmlPage } from '../store/html-page';
@@ -42,8 +44,10 @@ function backend(warning?: string) {
         projectRoot: '/data/quick-edits/abc',
         documentPath: 'spec.md',
         sourcePath: '/work/app/docs/spec.md',
+        created: true,
         ...(warning ? { warning } : {}),
       };
+    if (channel === IPC.SyncQuickEditForAgent) return null;
     if (channel === IPC.ReadDocument)
       return { content: '# Spec\n', headSha: 'h', branch: 'main', dirty: false, missing: false };
     return [];
@@ -79,6 +83,49 @@ it('reopens the quick edit it already has instead of adding another', async () =
   expect(store.projects.filter((p) => p.quickEditSource)).toHaveLength(1);
 });
 
+it('saves before synchronizing the original and refuses to send on failure', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true });
+  await openQuickEdit('/work/app/docs/spec.md', { transient: true });
+  const project = store.projects[0];
+  const save = vi.fn(async () => true);
+  const unregister = registerMarkdownEditor(save);
+  try {
+    await prepareDocumentForAgent(project, 'spec.md');
+    const sync = invoke.mock.calls.findIndex(([channel]) => channel === IPC.SyncQuickEditForAgent);
+    expect(save.mock.invocationCallOrder[0]).toBeLessThan(invoke.mock.invocationCallOrder[sync]);
+    expect(invoke.mock.calls[sync][1]).toEqual({
+      projectRoot: project.path,
+      sourcePath: project.quickEditSource,
+    });
+    save.mockResolvedValueOnce(false);
+    await expect(prepareDocumentForAgent(project, 'spec.md')).rejects.toThrow(/Save your/);
+    invoke.mockRejectedValueOnce(new Error('File moved'));
+    await expect(prepareDocumentForAgent(project, 'spec.md')).rejects.toThrow(/Could not sync/);
+    expect(documentStore.quickEditError).toContain('File moved');
+    invoke.mockResolvedValueOnce('Copy saved at /data/x.conflict.md');
+    await expect(prepareDocumentForAgent(project, 'spec.md')).rejects.toThrow(
+      '/data/x.conflict.md',
+    );
+    expect(documentStore.quickEditError).toBeNull();
+  } finally {
+    unregister();
+  }
+});
+
+it('retains a transient quick edit after an instruction to its task', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true, focusMode: false, boardView: false });
+  editAsDocument('/work/app/docs/spec.md');
+  await documentLoaded();
+  const project = store.projects[0];
+  expect(project.quickEditTransient).toBe(true);
+  markDocumentPromptUsed(project);
+  leaveDocumentFocus();
+  expect(store.activeDocumentProjectId).toBe(project.id);
+  expect(project.quickEditTransient).toBeUndefined();
+});
+
 it('prepares the copy once per open', async () => {
   backend();
   setStore({ documentWorkspacesEnabled: true });
@@ -102,7 +149,11 @@ it('tells the user when opening set a clashing copy aside', async () => {
   expect(showNotification).toHaveBeenCalledWith(expect.stringContaining('x.conflict.md'));
 });
 
-it('tells the user about a clash the running sync found', () => {
+it('reports conflicts and shows a disconnection until the active file reconnects', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true });
+  const sourcePath = '/work/app/docs/spec.md';
+  await openQuickEdit(sourcePath);
   const handlers = new Map<string, (payload: unknown) => void>();
   vi.stubGlobal('electron', {
     ipcRenderer: {
@@ -113,7 +164,17 @@ it('tells the user about a clash the running sync found', () => {
     },
   });
   const dispose = initDocumentListeners();
-  handlers.get(IPC.QuickEditWarning)?.({ sourcePath: '/s.md', message: 'kept at /x.conflict.md' });
+  const warn = handlers.get(IPC.QuickEditWarning);
+  warn?.({ sourcePath, message: 'File moved', synced: false });
+  expect(documentStore.quickEditError).toBe('File moved');
+  warn?.({ sourcePath: '/s.md', message: 'kept at /x.conflict.md', synced: true });
+  expect(documentStore.quickEditError).toBe('File moved');
+  expect(showNotification).toHaveBeenCalledTimes(1);
+  await retryQuickEditSync();
+  expect(documentStore.quickEditError).toBeNull();
+  warn?.({ sourcePath, message: 'File moved', synced: false });
+  warn?.({ sourcePath, message: null, synced: true });
+  expect(documentStore.quickEditError).toBeNull();
   dispose();
   vi.unstubAllGlobals();
   expect(showNotification).toHaveBeenCalledWith('kept at /x.conflict.md');
@@ -258,6 +319,53 @@ it('returns to the task beside the board on leaving a document opened from there
   setStore({ boardView: false, boardPeek: false, tasks: {}, activeTaskId: null });
 });
 
+it('returns to the board at once, without a view transition', async () => {
+  backend();
+  setStore({
+    documentWorkspacesEnabled: true,
+    focusMode: false,
+    boardView: true,
+    boardPeek: false,
+  });
+  editAsDocument('/work/app/docs/spec.md');
+  await vi.waitFor(() => expect(store.focusMode).toBe(true));
+  await editDocument();
+  // A view transition would restyle and snapshot the whole board first, a long frame.
+  const start = vi.fn();
+  Object.defineProperty(document, 'startViewTransition', { value: start, configurable: true });
+  try {
+    switchOutOfDocumentFocus();
+    expect(store.boardView).toBe(true);
+    expect(store.focusMode).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(document, 'startViewTransition');
+    setStore({ boardView: false });
+  }
+});
+
+it('shrinks back into its tile under a view transition when it covered tiles', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true, focusMode: false, boardView: false });
+  editAsDocument('/work/app/docs/spec.md');
+  await vi.waitFor(() => expect(store.focusMode).toBe(true));
+  await editDocument();
+  const start = vi.fn((options: { update: () => void; types: string[] }) => {
+    options.update();
+    return { ready: Promise.resolve(), skipTransition: vi.fn() };
+  });
+  Object.defineProperty(document, 'startViewTransition', { value: start, configurable: true });
+  try {
+    switchOutOfDocumentFocus();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.[0].types).toEqual(['focus-exit']);
+    expect(store.focusMode).toBe(false);
+    expect(store.boardView).toBe(false);
+  } finally {
+    Reflect.deleteProperty(document, 'startViewTransition');
+  }
+});
+
 it('returns to the board from a document expanded out of its side panel', async () => {
   backend();
   setStore({ documentWorkspacesEnabled: true, focusMode: false, boardView: false });
@@ -334,7 +442,21 @@ it('keeps a document with an unsent draft open on leaving full page', async () =
   expect(store.focusMode).toBe(false);
 });
 
-it('keeps a document open while its editor is open, before autosave has run', async () => {
+it('closes a document left unchanged even with the Markdown editor mounted', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true, focusMode: false, boardView: false });
+  editAsDocument('/work/app/docs/spec.md');
+  await documentLoaded();
+  const unregister = registerMarkdownEditor(
+    async () => true,
+    () => false,
+  );
+  leaveDocumentFocus();
+  unregister();
+  expect(store.activeDocumentProjectId).toBeNull();
+});
+
+it('keeps a document open while its editor is dirty, before autosave has run', async () => {
   backend();
   setStore({ documentWorkspacesEnabled: true, focusMode: false, boardView: false });
   editAsDocument('/work/app/docs/spec.md');
@@ -375,25 +497,50 @@ it('opens an HTML page its script builds as a document too, where it reads as it
   expect(viewedHtmlPage()).toBeNull();
 });
 
-it('opens a scripted page as a document, ready to edit, when its reader asks to', async () => {
-  backend();
-  setStore({ documentWorkspacesEnabled: true });
-  editPageAsDocument('/work/app/docs/spec.md');
-  await vi.waitFor(() => expect(store.activeDocumentProjectId).not.toBeNull());
-  expect(viewedHtmlPage()).toBeNull();
-  expect(takeEditingOnOpen('/data/quick-edits/abc', 'spec.md')).toBe(true);
-  // Once only: the next open reads again.
-  expect(takeEditingOnOpen('/data/quick-edits/abc', 'spec.md')).toBe(false);
-  // A later plain open drops a request no pane has taken yet.
-  await openQuickEdit('/work/app/docs/spec.md', { transient: true, editing: true });
-  await openQuickEdit('/work/app/docs/spec.md');
-  expect(takeEditingOnOpen('/data/quick-edits/abc', 'spec.md')).toBe(false);
-});
-
 it('opens a static HTML page as a document', async () => {
   backend();
   setStore({ documentWorkspacesEnabled: true });
   editAsDocument('/work/app/page.html');
   await vi.waitFor(() => expect(store.activeDocumentProjectId).not.toBeNull());
   expect(viewedHtmlPage()).toBeNull();
+});
+
+it('remembers the task a file was opened from, and the latest one wins', async () => {
+  backend();
+  setStore({ documentWorkspacesEnabled: true });
+  await openQuickEdit('/work/app/docs/spec.md', { taskId: 'first' });
+  expect(store.projects.find((p) => p.quickEditSource)?.documentTaskId).toBe('first');
+  closeDocumentWorkspace();
+
+  await openQuickEdit('/work/app/docs/spec.md', { taskId: 'second' });
+  expect(store.projects.filter((p) => p.quickEditSource)).toHaveLength(1);
+  expect(store.projects.find((p) => p.quickEditSource)?.documentTaskId).toBe('second');
+  closeDocumentWorkspace();
+
+  await openQuickEdit('/work/app/docs/spec.md');
+  expect(store.projects.find((p) => p.quickEditSource)?.documentTaskId).toBe('second');
+});
+
+it("opens a file an older version's document project lists there, without a copy", async () => {
+  backend();
+  setStore({
+    documentWorkspacesEnabled: true,
+    projects: [
+      {
+        id: 'notes',
+        name: 'notes',
+        path: '/home/me/notes',
+        color: '',
+        kind: 'document',
+        documentPath: 'notes.md',
+        documentRecentPaths: ['plan/q3.md'],
+      },
+    ],
+  });
+  await openQuickEdit('/home/me/notes/plan/q3.md', { taskId: 'work' });
+  expect(invoke).not.toHaveBeenCalledWith(IPC.OpenQuickEdit, expect.anything());
+  expect(store.projects.map((p) => p.id)).toEqual(['notes']);
+  expect(store.activeDocumentProjectId).toBe('notes');
+  expect(documentStore.documentPath).toBe('plan/q3.md');
+  expect(store.projects[0].documentTaskId).toBe('work');
 });

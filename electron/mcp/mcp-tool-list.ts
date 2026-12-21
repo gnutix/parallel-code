@@ -22,7 +22,7 @@ import { VISUALIZATION_LIMITS } from '../shared/visualization.js';
 import {
   CROSS_PROJECT_PROMPT_MAX_CHARS,
   CROSS_PROJECT_PROMPT_MAX_LINES,
-} from './cross-project-tasks.js';
+} from './cross-project-creates.js';
 import { MEMORY_KINDS, MEMORY_LIMITS } from '../shared/memory.js';
 import { LIBRARY_AGENT_LIMITS } from '../shared/library.js';
 /** Pure tool-list logic — extracted so it can be unit-tested without starting the MCP server. */
@@ -940,10 +940,14 @@ const ARCHIVE_TOOL: ToolDef = {
   },
 };
 
-/** Shared by every create_task that offers independent tasks. */
-const CROSS_PROJECT_PROJECT_PARAM = {
+/** Independent tasks may start in another of the user's projects, after the user allows it. */
+const CROSS_PROJECT_HINT =
+  "To start an independent task in another of the user's Parallel Code projects, pass project: its name. The user confirms in a dialog the call waits for, or on a proposal card while confirming tasks first; if the user denies, do not retry. An unknown name fails with the list of project names. Omit project for your own project; card applies only to your own project.";
+
+/** The rules for a task in another project; kept out of the tool description, which clients cut. */
+const CROSS_PROJECT_PARAM = {
   type: 'string',
-  description: `relation 'independent' only: create the task in another Parallel Code project, given by name (for example the library whose bug you found) or id. Needs the user's setting "Allow agents to create tasks in other projects", and the user confirms each task, so the call waits for their answer. The user reads the whole prompt there, so it must stay within ${CROSS_PROJECT_PROMPT_MAX_CHARS} characters and ${CROSS_PROJECT_PROMPT_MAX_LINES} lines of visible text, without invisible or control characters. The task starts with permission prompts on, in Docker only if you run in it (then in that project's own image when built, else yours), from that project's main branch with no access to your worktree: put everything it needs, such as the reproduction, in prompt. An unknown name lists the projects. Omit it for your own project.`,
+  description: `relation 'independent' only: another of the user's Parallel Code projects, by name or id. Needs the user's setting "Allow agents to start tasks in other projects". The prompt must be plain visible text, without invisible or control characters. The dialog that asks the user shows the task's whole prompt, so until the user has answered for this session, keep it within ${CROSS_PROJECT_PROMPT_MAX_CHARS} characters and ${CROSS_PROJECT_PROMPT_MAX_LINES} lines. The task starts with permission prompts on, in Docker only if you run in it (then in that project's own image when built, else yours), from that project's main branch with no access to your worktree: put everything it needs, such as the reproduction, in prompt. Omit it for your own project.`,
 };
 
 const SUPERVISION_TOOLS: ToolDef[] = COORDINATOR_TOOLS.filter(
@@ -952,8 +956,7 @@ const SUPERVISION_TOOLS: ToolDef[] = COORDINATOR_TOOLS.filter(
   if (tool.name === 'create_task')
     return {
       ...tool,
-      description:
-        'Create a visible Parallel Code task with its own Git worktree and agent terminal. Use this for requests to create a Parallel Code task or PC task, not native sub-agent tools. Choose relation: "child" only when the task is part of your assignment and you will wait for, review or build on its result; "independent" for a separate deliverable the user asked for and reviews on its own, which you will not wait for (for example when the user asks for separate tasks). For work you noticed yourself, such as an unrelated bug, use suggest_task instead so the user previews it before anything starts. An independent task is a top-level task on the main branch: it is not listed in list_tasks, sends you no signal_done, and outlives you; the result reports only its taskId. The rest applies to children. Children branch from the main branch and their results merge into main, not into your branch; merge main into your branch when you need a landed result. Children inherit neither conversation nor your edits. Include required context in prompt. Use requestId for identical retries. Set baseOnParent:true only when the child must build on your own commits; it then branches from your committed snapshot and lands on your branch. With baseOnParent, supply expectedBranch and expectedHeadSha after inspecting your Git state; if dirty, explicitly choose useLastCommit:true to omit dirty edits. This never authorizes committing. The result reports integrationPolicy: review requires user approval; automatic permits the child to verify and self-land via land_self. The policy comes from this task’s user-selected automation options; do not override it in the child prompt.',
+      description: `Create a visible Parallel Code task with its own Git worktree and agent terminal. Use this for requests to create a Parallel Code task or PC task, not native sub-agent tools. Choose relation: "child" only when the task is part of your assignment and you will wait for, review or build on its result; "independent" for a separate deliverable the user asked for and reviews on its own, which you will not wait for (for example when the user asks for separate tasks). For work you noticed yourself, such as an unrelated bug, use suggest_task instead so the user previews it before anything starts. An independent task is a top-level task on the main branch: it is not listed in list_tasks, sends you no signal_done, and outlives you; the result reports only its taskId. ${CROSS_PROJECT_HINT} The rest applies to children. Children branch from the main branch and their results merge into main, not into your branch; merge main into your branch when you need a landed result. Children inherit neither conversation nor your edits. Include required context in prompt. Use requestId for identical retries. Set baseOnParent:true only when the child must build on your own commits; it then branches from your committed snapshot and lands on your branch. With baseOnParent, supply expectedBranch and expectedHeadSha after inspecting your Git state; if dirty, explicitly choose useLastCommit:true to omit dirty edits. This never authorizes committing. The result reports integrationPolicy: review requires user approval; automatic permits the child to verify and self-land via land_self. The policy comes from this task’s user-selected automation options; do not override it in the child prompt.`,
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -961,7 +964,7 @@ const SUPERVISION_TOOLS: ToolDef[] = COORDINATOR_TOOLS.filter(
           prompt: { type: 'string' },
           relation: { type: 'string', enum: ['child', 'independent'] },
           requestId: { type: 'string' },
-          project: CROSS_PROJECT_PROJECT_PARAM,
+          project: CROSS_PROJECT_PARAM,
           expectedBranch: { type: 'string' },
           expectedHeadSha: { type: 'string' },
           useLastCommit: { type: 'boolean', default: false },
@@ -1019,8 +1022,7 @@ const ORDINARY_TOOLS: ToolDef[] = [
 /** A page agent works in the checkout, so it may only start tasks the user reviews on their own. */
 const PAGE_CREATE_TASK_TOOL: ToolDef = {
   name: 'create_task',
-  description:
-    'Create a visible top-level Parallel Code task with its own Git worktree and agent terminal, branched from the main branch. Use this for requests to create a Parallel Code task or PC task, not native sub-agent tools. The task is independent: the user reviews it on its own, and you neither supervise nor merge it. It inherits no conversation, so include the required context (such as the issue link and what to do) in prompt. Use requestId for identical retries. The result reports only its taskId.',
+  description: `Create a visible top-level Parallel Code task with its own Git worktree and agent terminal, branched from the main branch. Use this for requests to create a Parallel Code task or PC task, not native sub-agent tools. The task is independent: the user reviews it on its own, and you neither supervise nor merge it. It inherits no conversation, so include the required context (such as the issue link and what to do) in prompt. Use requestId for identical retries. ${CROSS_PROJECT_HINT} The result reports only its taskId.`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -1028,7 +1030,7 @@ const PAGE_CREATE_TASK_TOOL: ToolDef = {
       prompt: { type: 'string' },
       relation: { type: 'string', enum: ['independent'] },
       requestId: { type: 'string' },
-      project: CROSS_PROJECT_PROJECT_PARAM,
+      project: CROSS_PROJECT_PARAM,
     },
     required: ['name', 'prompt', 'relation', 'requestId'],
   },
@@ -1050,7 +1052,7 @@ const PROJECT_CHAT_CREATE_TASK_TOOL: ToolDef = {
 const LIST_CREATED_TASKS_TOOL: ToolDef = {
   name: 'list_created_tasks',
   description:
-    "List the open tasks you follow, from the app's current state: those you created with create_task (createdBy project-chat) and those the user handed to you (createdBy user). For each: name, Board lane, state (working, needs_user or idle), pull request link, whether a Finish request waits for the user, whether the user paused messages to it, and the agentId and sessionInstanceId that get_agent_output and send_agent_prompt need. Proposals the user has not started yet come last, with proposalId, name and state awaiting_approval. Call it when you need status; it is cheap but not a wait.",
+    "List the open tasks you follow, from the app's current state: those you created with create_task (createdBy project-chat) and those the user handed to you (createdBy user). For each: name, Board lane, state (working, needs_user or idle), pull request link, whether a Finish request waits for the user, whether the user paused messages to it, and the agentId and sessionInstanceId that get_agent_output and send_agent_prompt need. Proposals the user has not started yet come last, with proposalId, name, state awaiting_approval and, for another project, project. Call it when you need status; it is cheap but not a wait.",
   inputSchema: { type: 'object', properties: {} },
 };
 

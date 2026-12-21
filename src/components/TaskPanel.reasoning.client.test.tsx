@@ -49,6 +49,7 @@ import type { TaskTourDialog } from '../documents/tour/TaskTourDialog';
 const fileInventory = vi.hoisted(() => ({
   report: (_count: number) => {},
   isActive: (): boolean => false,
+  isShown: (): boolean => false,
   mounts: 0,
   disposals: 0,
 }));
@@ -83,7 +84,8 @@ vi.mock('../store/store', async () => {
     focusedPanel: { task: 'prompt' },
     showPromptInput: true,
     taskGitStatus: {},
-    taskViewportVisibility: {} as Record<string, string>,
+    // The shared tile is in view, so its panel reads git.
+    taskViewportVisibility: { task: 'visible' } as Record<string, string>,
     askCodeProvider: 'minimax',
     agentEnvFiles: {},
     showCards: true,
@@ -346,18 +348,19 @@ vi.mock('./TaskBranchAdoptionBanner', () => ({ TaskBranchAdoptionBanner: () => n
 vi.mock('./TaskSuperProductivityBanner', () => ({ TaskSuperProductivityBanner: () => null }));
 vi.mock('./TaskNotesBody', async (importOriginal) => ({
   notesMinHeight: (await importOriginal<typeof import('./TaskNotesBody')>()).notesMinHeight,
+  TOUR_FOOTER_HEIGHT: (await importOriginal<typeof import('./TaskNotesBody')>()).TOUR_FOOTER_HEIGHT,
   TaskNotesBody: (props: ComponentProps<typeof TaskNotesBody>) => (
     <div>
       <textarea class="test-notes" />
       <button class="test-plan-tour" onClick={() => props.onPlanTour()}>
-        Take Tour
+        Take tour
       </button>
       <button class="test-plan-fullscreen" onClick={() => props.onPlanFullscreen()}>
         Fullscreen
       </button>
       <Show when={props.task.agentTour}>
         <button class="test-agent-tour" onClick={() => props.onAgentTour?.()}>
-          Agent Tour
+          Agent tour
         </button>
       </Show>
     </div>
@@ -428,6 +431,7 @@ vi.mock('./TaskChangedFilesSection', () => ({
     onFilesChange?: (files: ChangedFile[]) => void;
     commitList: CommitInfo[];
     isActive: boolean;
+    isShown: boolean;
   }) => {
     fileInventory.mounts++;
     createEffect(() => {
@@ -446,6 +450,10 @@ vi.mock('./TaskChangedFilesSection', () => ({
     createEffect(() => {
       const active = props.isActive;
       fileInventory.isActive = () => active;
+    });
+    createEffect(() => {
+      const shown = props.isShown;
+      fileInventory.isShown = () => shown;
     });
     onCleanup(() => fileInventory.disposals++);
     return (
@@ -1305,7 +1313,10 @@ it('gives the focus support column height to changed files until a shell opens, 
     // Oversized pins must scroll inside the column instead of being clipped.
     expect(column.style.maxHeight).toBe('100%');
     expect(column.style.overflow).toBe('auto');
+    // Without notes the cell is only the 31px action bar, which holds Add note.
+    expect(notesCell.style.minHeight).toBe('31px');
     // Focus-mode notes are 240px tall; a shorter cell would clip their bottom edge.
+    setTask('notes', 'Check the migration');
     expect(notesCell.style.minHeight).toBe('240px');
     // Without shells the changed files fill the column instead of stopping at their cap.
     expect(filesCell.style.flex).toBe('1 1 0px');
@@ -1568,11 +1579,14 @@ it('starts commit polling only once a tile stays scrolled into view', async () =
   viewport.set('task', 'offscreen-left');
   await vi.advanceTimersByTimeAsync(100);
   expect(commitFetches()).toBe(0);
+  expect(fileInventory.isShown()).toBe(false);
 
   viewport.set('task', 'visible');
   await vi.advanceTimersByTimeAsync(60);
   expect(commitFetches()).toBe(1);
+  expect(fileInventory.isShown()).toBe(true);
   viewport.set('task', 'offscreen-left');
+  expect(fileInventory.isShown()).toBe(false);
   await vi.advanceTimersByTimeAsync(5000);
   expect(commitFetches()).toBe(1);
   // Other tests expect the shared mock store's tile to poll.

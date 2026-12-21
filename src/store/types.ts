@@ -187,6 +187,10 @@ export interface Project {
   /** Saved choice of git-ignored root entries to bring into new worktrees.
    *  Unset keeps the per-task picker with its built-in defaults. */
   worktreeIncludes?: WorktreeInclude[];
+  /** Absolute paths of other folders, such as sibling repos, that new tasks'
+   *  agents may also edit. They are not copied per task: every task that
+   *  uses them edits the real folder. Unset when the project has none. */
+  extraFolders?: string[];
   isGitRepo?: boolean; // undefined treated as true for backward compat
   tasksCollapsed?: boolean; // sidebar task group, defaults to expanded
   /** Document workspaces (experimental): a project whose surface is one
@@ -197,10 +201,13 @@ export interface Project {
   /** Quick edit: the original file this document project's private copy syncs
    *  to. The project path is then the copy's folder under the app's data. */
   quickEditSource?: string;
-  /** A quick edit opened just to read or tweak a file: not listed under Files
+  /** A quick edit opened just to read or tweak a file: not listed under Documents
    *  and, once closed, deleted unless it holds work of its own. */
   quickEditTransient?: boolean;
-  /** When the quick edit was last opened (epoch ms); orders the opened-files list. */
+  /**
+   * When the document was last opened (epoch ms); orders the Documents list.
+   * Named for quick edits, which had it first; persisted, so the name stays.
+   */
   quickEditOpenedAt?: number;
   /** Last file read in the document workspace, relative to the project. */
   documentOpenPath?: string;
@@ -210,6 +217,7 @@ export interface Project {
   documentZoom?: number;
   /** Keep the agent, notes and files panel out of the reading area until needed. */
   documentPanelCollapsed?: boolean;
+  documentPanelTab?: 'comments' | 'terminal' | 'history';
   /** Agent that owns the project's warm main session. */
   documentMainAgentId?: string;
   /** Resumable main sessions per agent id, with the base sha each last saw. */
@@ -219,6 +227,9 @@ export interface Project {
   documentModels?: Record<string, DocumentModelChoice[]>;
   /** Agent running in the workspace's interactive terminal. */
   documentTerminalAgentId?: string;
+  /** The task whose terminal this document borrows and whose agent receives
+   *  what it sends. The task a document is opened from replaces it. */
+  documentTaskId?: string;
   /** False: new tasks' first prompts leave out the project memory. Unset means on. */
   memoryInPrompts?: boolean;
   /** Project chat (the Plan page's coordinator); unset when every choice is the default. */
@@ -249,7 +260,7 @@ export interface KanbanNewTaskSource {
   ref?: { column: number; card: number };
 }
 
-/** A Super Productivity task the New Task form was opened from. */
+/** A Super Productivity task the New task form was opened from. */
 export interface SpNewTaskSource {
   taskId: string;
   title: string;
@@ -282,6 +293,8 @@ export interface DocumentSessionRef {
 }
 
 export interface Agent {
+  /** Unsubmitted raw input in a secondary pane. The primary uses the task's draft flag. */
+  terminalInputPending?: boolean;
   capabilities?: SessionCapabilities;
   sessionInstanceId?: string;
   requireResumeSuccess?: boolean;
@@ -390,6 +403,9 @@ export interface Task {
   branchAdoptedFrom?: string;
   externalWorktree?: boolean;
   skipPermissions?: boolean;
+  /** The project's extra folders this task's agents may also edit, copied
+   *  when the task was created. Never set for a Docker task. */
+  extraFolders?: string[];
   dockerMode?: boolean;
   dockerSource?: DockerSource;
   dockerImage?: string;
@@ -407,6 +423,8 @@ export interface Task {
   snoozedUntil?: number;
   /** Backgrounded until the PR checks stop pending, retained across app restarts. */
   snoozedUntilCi?: boolean;
+  /** Backgrounded until this other task is merged or closed, retained across app restarts. */
+  snoozedUntilTaskId?: string;
   /** Auto-sends the PR's CI failures and merge conflicts to the agent while set. */
   prBabysit?: PrBabysit;
   /** PR URLs auto-babysit already turned Babysit on for (or tried to), so each gets one try. */
@@ -589,6 +607,8 @@ export interface PersistedTask {
   baseBranch?: string;
   externalWorktree?: boolean;
   skipPermissions?: boolean;
+  /** Validated on load. */
+  extraFolders?: string[];
   dockerMode?: boolean;
   dockerSource?: DockerSource;
   dockerImage?: string;
@@ -604,6 +624,8 @@ export interface PersistedTask {
   snoozedUntil?: number;
   /** Backgrounded until the PR checks stop pending, retained across app restarts. */
   snoozedUntilCi?: boolean;
+  /** Backgrounded until this other task is merged or closed, retained across app restarts. */
+  snoozedUntilTaskId?: string;
   /** Auto-sends the PR's CI failures and merge conflicts to the agent while set. */
   prBabysit?: PrBabysit;
   /** PR URLs auto-babysit already turned Babysit on for (or tried to), so each gets one try. */
@@ -762,6 +784,7 @@ export interface PersistedState {
   reviewGuidance?: string;
   showSidebarTips?: boolean;
   showSidebarProgress?: boolean;
+  showUsageAsUsed?: boolean;
   sidebarNeedsInputFirst?: boolean;
   projectsCollapsed?: boolean;
   workspaceToolsCollapsed?: boolean;
@@ -951,6 +974,7 @@ export interface AppStore {
   reviewGuidance: string;
   showSidebarTips: boolean;
   showSidebarProgress: boolean;
+  showUsageAsUsed: boolean;
   /** Pin tasks that are waiting on an answer to the top of the sidebar task
    *  list, newest question first. */
   sidebarNeedsInputFirst: boolean;
@@ -990,6 +1014,8 @@ export interface AppStore {
     kanban?: KanbanNewTaskSource;
     /** Set when the form was opened from a board idea; the idea goes once the task exists. */
     ideaId?: string;
+    /** Set when the form was opened from a document's task picker; the document uses the task once it exists. */
+    documentProjectId?: string;
     /** Set when the form was opened from an agent's task suggestion; it counts as started once the task exists. */
     taskSuggestion?: { taskId: string; suggestionId: string };
     /** Settings of a draft offered again after its creation failed. */
@@ -997,10 +1023,13 @@ export interface AppStore {
     gitIsolation?: GitIsolationMode;
     dockerMode?: boolean;
     skipPermissions?: boolean;
+    browserAccess?: boolean;
+    /** False when the project's extra folders were unticked. */
+    useExtraFolders?: boolean;
   } | null;
   missingProjectIds: Record<string, true>;
   remoteAccess: RemoteAccess;
-  /** Persisted: start the remote (Connect Phone) server automatically on launch. */
+  /** Persisted: start the remote (Connect phone) server automatically on launch. */
   autoStartRemoteAccess: boolean;
   githubIssuesProjectId: string | null;
   /** Project whose page (overview, Library, memory, schedules) covers the task area. */
@@ -1058,10 +1087,10 @@ export interface AppStore {
   mcpOrchestrationEnabled: boolean;
   /** Opt-in: top-level agents may read (never prompt) tasks in other projects, confirmed per session. */
   allowCrossProjectReads: boolean;
-  /** Opt-in: top-level agents may create tasks in other projects, each one confirmed by the user. */
+  /** Opt-in: top-level agents may start tasks in other projects, confirmed per session. */
   allowCrossProjectTasks: boolean;
   documentWorkspacesEnabled: boolean;
-  /** Experimental: on-page tours can be narrated aloud and asked by voice. */
+  /** Tours can be narrated aloud and, on the page, asked by voice. On unless turned off. */
   voiceToursEnabled: boolean;
   /** Narration speed, one of VOICE_SPEEDS; 1 is the voice's natural pace. */
   voiceSpeed: number;

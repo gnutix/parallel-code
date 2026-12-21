@@ -9,6 +9,7 @@
 import { batch, createMemo, createSignal, onCleanup } from 'solid-js';
 import { IPC } from '../../electron/ipc/channels';
 import { invoke } from './ipc';
+import { store } from '../store/store';
 import { errMessage, warn as logWarn } from './log';
 import { startUnderstandingRequest, type UnderstandingRequestKind } from './understanding-request';
 import {
@@ -499,7 +500,13 @@ export function createUnderstandingTour(options: UnderstandingTourOptions = {}) 
       filePath: input.filePath,
     });
     return {
-      prompt: buildFileTourPrompt({ taskName: input.taskName, context: bundle, instructions }),
+      prompt: buildFileTourPrompt({
+        taskName: input.taskName,
+        context: bundle,
+        instructions,
+        // Narration costs output, so only a reader who turned voice tours on pays for it.
+        narrated: store.voiceToursEnabled,
+      }),
       context: renderFileTourContext(bundle),
     };
   }
@@ -769,7 +776,7 @@ export function createUnderstandingTour(options: UnderstandingTourOptions = {}) 
   /**
    * A tour reopened from its file is that file's record of an exploration, so
    * it is never regenerated in place: a new tour of its subject starts from the
-   * subject's own Take Tour.
+   * subject's own Take tour.
    */
   function fromFile(): boolean {
     return shownKey.startsWith(SAVED_KEY_PREFIX);

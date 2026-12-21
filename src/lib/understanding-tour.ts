@@ -168,7 +168,7 @@ function parseTone(value: unknown, where: string): TourTone {
   return value;
 }
 
-function parseDiagram(value: unknown, where: string): TourDiagram | undefined {
+export function parseDiagram(value: unknown, where: string): TourDiagram | undefined {
   if (value === undefined || value === null) return undefined;
   const record = asRecord(value);
   const kind = record?.kind;
@@ -271,7 +271,7 @@ function parseSource(value: unknown): string | undefined {
  * is narrated from its title and points instead. One that runs long is cut at
  * a sentence end, since a model that overshoots still wrote usable speech.
  */
-function parseSay(value: unknown): string | undefined {
+export function parseSay(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const text = value.replace(/\s+/g, ' ').trim();
   const cap = toleratedCap(TOUR_CARD_LIMITS.say);

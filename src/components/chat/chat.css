@@ -842,6 +842,13 @@
   cursor: pointer;
 }
 
+/* Browsers keep a closed fold's body laid out on demand. A selection that crosses closed
+   folds then lays out and walks all their hidden output on every mouse move, which froze
+   the window; a body that is not rendered at all costs nothing. */
+.chat-transcript details:not([open])::details-content {
+  display: none;
+}
+
 /* Keep completed turns mounted: search, selections, and disclosure state belong
    to the reader, even while the next turn streams. */
 .chat-transcript {
@@ -1106,7 +1113,7 @@
 .chat-plan-count {
   font-variant-numeric: tabular-nums;
 }
-.chat-plan ol {
+.chat-plan :is(ol, ul) {
   max-height: 22cqh;
   overflow-y: auto;
   list-style: none;
@@ -1119,6 +1126,13 @@
   gap: 6px;
   overflow-wrap: anywhere;
   padding: 3px 0;
+}
+/* Wide enough for the longest kind ("Workflow:") that heads each background task. */
+.chat-background li {
+  grid-template-columns: 5em minmax(0, 1fr);
+}
+.chat-background-kind {
+  color: var(--fg-muted);
 }
 .chat-plan li[data-status='completed'] {
   color: var(--fg-muted);
@@ -1450,11 +1464,15 @@
   min-height: 0;
   display: flex;
 }
+/* Opaque, in the chat's own colour: as a resolved request card leaves the dock, the
+   log grows into its place, and Android Chromium can leave the card's pixels
+   unrepainted beneath a transparent scroller, so the new rows draw over them. */
 .chat-scroll {
   flex: 1;
   min-width: 0;
   overflow: auto;
   overflow-anchor: none;
+  background: var(--chat-bg, var(--task-panel-bg, var(--bg-elevated)));
 }
 .chat-jump {
   position: absolute;

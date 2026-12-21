@@ -10,8 +10,10 @@ import { ChatScroll } from './ChatScroll';
 import { Composer, type ChatHistoryEntry } from './Composer';
 import { createComposer } from './composer-state';
 import { composerMemoryFor } from './composer-memory';
+import { containSelection } from './contain-selection';
 import { enableCopyOnSelect } from './copy-on-select';
-import { linkedFile } from './chat-markdown';
+import { ChatFilesContext, linkedFile } from './chat-markdown';
+import type { ChatFiles } from '../../lib/chat-file-lookup';
 import { focusRequestCard, type RespondToRequest } from './RequestCard';
 import { Transcript, type ChatEmptyState } from './Transcript';
 import { TranscriptSearch } from './TranscriptSearch';
@@ -51,6 +53,8 @@ export interface ChatProps {
   onOpenFile?: (path: string) => void;
   /** Which files `onOpenFile` can open; omitted where it opens any. */
   canOpenFile?: (path: string) => boolean;
+  /** Finds files named relative to the worktree, so they link; omitted on the phone. */
+  files?: ChatFiles;
   onOpenTour?: () => void;
   /** Links the tasks the agent started where it started them; omitted on the phone. */
   threadsIn?: (items: readonly ChatItem[]) => ChatThread[];
@@ -246,7 +250,9 @@ function Conversation(props: { chat: ChatProps; threadId: string }) {
 export function ChatView(props: ChatProps) {
   let root: HTMLDivElement | undefined;
   onMount(() => {
-    if (root) onCleanup(enableCopyOnSelect(root));
+    if (!root) return;
+    onCleanup(containSelection(root));
+    onCleanup(enableCopyOnSelect(root));
   });
   // Keyed on the thread alone, so frames within one conversation never remount it.
   const thread = createMemo(() => ({ id: props.state.threadId ?? '' }), undefined, {
@@ -254,9 +260,13 @@ export function ChatView(props: ChatProps) {
   });
   return (
     <div ref={root} class="chat-ui">
-      <Show when={thread()} keyed>
-        {(current) => <Conversation chat={props} threadId={current.id} />}
-      </Show>
+      {/* The host makes one lookup per chat view, so a fixed value is enough. */}
+      {/* eslint-disable-next-line solid/reactivity -- see above */}
+      <ChatFilesContext.Provider value={props.files}>
+        <Show when={thread()} keyed>
+          {(current) => <Conversation chat={props} threadId={current.id} />}
+        </Show>
+      </ChatFilesContext.Provider>
     </div>
   );
 }

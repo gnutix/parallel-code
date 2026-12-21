@@ -261,11 +261,11 @@ export function AgentSettings() {
           {crossProjectError()}
         </span>
         <SettingsCheckboxRow
-          label="Allow agents to create tasks in other projects"
+          label="Allow agents to start tasks in other projects"
           checked={store.allowCrossProjectTasks}
           disabled={!store.mcpOrchestrationEnabled || savingCrossProjectTasks()}
           onChange={(enabled) => void changeCrossProjectTasks(enabled)}
-          description="Top-level agents can start a task in another project, for example to fix a bug they found in a library you also work on. Each one asks you first and shows its prompt. The task uses the asking agent, runs in Docker when that agent does (in the other project's own image once built), starts with permission prompts on, and you review it like any other. Needs agent orchestration"
+          description="Top-level agents can start a task in another of your projects, for example to fix a bug they found in a library you also work on. The first one in each project asks you to allow or deny it for that agent session, and shows its whole prompt; Project chat proposes a card instead while it confirms tasks. The task uses the asking agent, starts with permission prompts on, and runs in Docker when that agent does, in the other project's own image once built. Turning this off revokes every approval at once. Needs agent orchestration"
         />
         <span role="alert" style={{ 'font-size': '12px', color: theme.error, 'min-height': '1lh' }}>
           {crossProjectTasksError()}

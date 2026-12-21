@@ -37,6 +37,7 @@ vi.mock('../store/core', async () => {
     taskOrder: [],
     collapsedTaskOrder: [],
     agents: {},
+    claudeAccounts: { status: 'idle', accounts: [], scheduled: null, busy: false },
     showNewTaskPanel: false,
     githubIssuesProjectId: null,
     kanbanProjectId: null,

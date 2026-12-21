@@ -205,6 +205,7 @@ beforeEach(() => {
       taskOrder: [],
       collapsedTaskOrder: [],
       agents: {},
+      claudeAccounts: { status: 'idle', accounts: [], scheduled: null, busy: false },
       showNewTaskPanel: false,
       boardView: false,
       boardPeek: false,

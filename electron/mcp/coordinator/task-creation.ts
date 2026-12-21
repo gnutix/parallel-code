@@ -28,6 +28,7 @@ import {
   getSkipPermissionsArgs,
   stripPermissionBypassArgs,
 } from '../../shared/skip-permissions.js';
+import { inheritClaudeAccount } from '../../ipc/claude-account-choice.js';
 import { spawnAgent, killAgent, subscribeToAgent } from '../../ipc/pty.js';
 import {
   clampCoordinatorConcurrentTasks,
@@ -335,6 +336,7 @@ async function createTaskUnchecked(
     // sub-task container, rather than killing processes inside the coordinator).
     const channelId = randomUUID();
 
+    inheritClaudeAccount(task.id, coordinatorId);
     await assertLaunch();
     assertStillPresent();
     await spawnAgent(

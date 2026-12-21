@@ -1791,6 +1791,34 @@ describe('createTask initial agent state', () => {
     expect(mockTasks['task-1'].extraFolders).toBeUndefined();
   });
 
+  it("starts a task on the project's Claude account unless another is asked for", async () => {
+    vi.mocked(getProject).mockReturnValue({
+      id: 'proj-1',
+      path: '/repo',
+      claudeAccount: 'home',
+    } as never);
+    const base = {
+      name: 'My Task',
+      agentDef: agentDef('claude'),
+      projectId: 'proj-1',
+      gitIsolation: 'worktree' as const,
+      baseBranch: 'main',
+    };
+    const accountOf = async (options: object) => {
+      mockTasks = {};
+      mockInvoke.mockClear();
+      await createTask({ ...base, ...options });
+      const pushed = mockInvoke.mock.calls.find(([c]) => c === IPC.SetTaskClaudeAccount);
+      return [mockTasks['task-1'].claudeAccount, (pushed?.[1] as { name: unknown }).name];
+    };
+    expect(await accountOf({})).toEqual(['home', 'home']);
+    expect(await accountOf({ claudeAccount: 'work' })).toEqual(['work', 'work']);
+    // Null asks for the computer's login, which is not the same as not asking.
+    expect(await accountOf({ claudeAccount: null })).toEqual([undefined, null]);
+    expect(await accountOf({ dockerMode: true })).toEqual([undefined, null]);
+    vi.mocked(getProject).mockReturnValue(undefined);
+  });
+
   it('waits for authority acknowledgment before inserting a task that can spawn', async () => {
     const original = mockInvoke.getMockImplementation();
     let release: (() => void) | undefined;

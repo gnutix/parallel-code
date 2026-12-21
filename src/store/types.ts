@@ -160,6 +160,10 @@ export interface Project {
    *  API, and reach the main process only through `SetProjectAgentEnv`.
    *  Unset when the project has none. */
   agentEnv?: Record<string, string>;
+  /** Claude account new tasks start on, by its `claude-account` name; the
+   *  computer's login when unset. Copied into each task as it is created, so
+   *  changing it moves no existing conversation. */
+  claudeAccount?: string;
   /** Checks the check suite runs besides the verify command. App state,
    *  for the same reason as `verifyCommand`. Named `evidence*` from before the
    *  rename; kept so saved projects load without a migration. */
@@ -415,6 +419,12 @@ export interface Task {
    *  folder its worktree is in and its git dir, as the coordinator's does, so
    *  its agent can commit. Kept once it is detached from the coordinator. */
   dockerSubTask?: boolean;
+  /** Claude account the task's agents run on, by its `claude-account` name;
+   *  the computer's login when unset. */
+  claudeAccount?: string;
+  /** The user moved the task between accounts, so its older conversations may
+   *  go on under this one without Claude Code asking again. */
+  claudeAccountMoved?: boolean;
   githubUrl?: string;
   prUrl?: string;
   /** claude.ai session the latest cloud handoff started, read from its terminal.
@@ -615,6 +625,9 @@ export interface PersistedTask {
   dockerSource?: DockerSource;
   dockerImage?: string;
   dockerSubTask?: boolean;
+  /** Validated on load. */
+  claudeAccount?: unknown;
+  claudeAccountMoved?: boolean;
   githubUrl?: string;
   prUrl?: string;
   /** Validated on load. */
@@ -1033,6 +1046,8 @@ export interface AppStore {
     agentId?: string;
     gitIsolation?: GitIsolationMode;
     dockerMode?: boolean;
+    /** The Claude account picked; '' is the computer's. */
+    claudeAccount?: string;
     skipPermissions?: boolean;
     browserAccess?: boolean;
     /** False when the project's extra folders were unticked. */

@@ -1,4 +1,4 @@
-import { Show, batch, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { Show, batch, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
 import {
   applyChatStatePatch,
   isChatStatePatch,
@@ -236,6 +236,18 @@ export function AgentChatView(props: {
       void saveState();
       void connect(true, state()?.threadId ?? props.task[sessionKey()]);
     },
+  );
+  // So does the account: moving the task stopped this chat, and it goes on under the new one.
+  createEffect(
+    on(
+      () => props.task.claudeAccount,
+      () => {
+        if (provider() !== 'claude') return;
+        const threadId = state()?.threadId ?? props.task[sessionKey()];
+        void connect(!!threadId, threadId);
+      },
+      { defer: true },
+    ),
   );
   const paneActions = (): TerminalLinkAction[] =>
     provider() === 'claude'

@@ -423,9 +423,17 @@ describe('startAgentHookServer', () => {
     expect(codexEvents).toHaveLength(1);
   });
 
-  async function runStatusLine(input: unknown, userCommand?: string): Promise<string> {
+  async function runStatusLine(
+    input: unknown,
+    userCommand?: string,
+    claudeAccount = '',
+  ): Promise<string> {
     const { execFile } = await import('child_process');
-    const env = { ...process.env, ...server.buildPtyEnv('agent-sh', 'task-sh', 'launch-sh') };
+    const env = {
+      ...process.env,
+      ...server.buildPtyEnv('agent-sh', 'task-sh', 'launch-sh'),
+      CLAUDE_ACCOUNT: claudeAccount,
+    };
     const args = [server.statusLineScriptPath, ...(userCommand ? [userCommand] : [])];
     return new Promise<string>((resolve, reject) => {
       const child = execFile('/bin/sh', args, { env }, (err, out) =>
@@ -445,6 +453,13 @@ describe('startAgentHookServer', () => {
     expect(out).toBe(`${JSON.stringify(input).length}\nnone`);
     await vi.waitFor(() => expect(usage).toHaveLength(1));
     expect(usage[0]).toEqual(input);
+  });
+
+  it("keeps an account's own session out of the meter, but prints the user's line", async () => {
+    const input = { rate_limits: { five_hour: { used_percentage: 7 } } };
+    expect(await runStatusLine(input, 'echo mine', 'home')).toBe('mine\n');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(usage).toHaveLength(0);
   });
 
   it('prints nothing and posts nothing without rate limits or a user status line', async () => {

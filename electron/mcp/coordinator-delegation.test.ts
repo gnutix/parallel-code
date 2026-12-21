@@ -26,6 +26,12 @@ import {
   FRESH_UPSTREAM_SHA,
 } from './coordinator-test-harness.js';
 
+import {
+  claudeAccountEnv,
+  resetClaudeAccountChoices,
+  setTaskClaudeAccount,
+} from '../ipc/claude-account-choice.js';
+
 const { Coordinator } = await setupCoordinatorHarness();
 const sha = 'a'.repeat(40);
 const targetSha = 'b'.repeat(40);
@@ -139,6 +145,17 @@ describe('ordinary delegation lifecycle', () => {
       expect.objectContaining({ envFile: '/agent.env', args: [] }),
       expect.any(Function),
     );
+  });
+
+  it("has the parent's Claude account by the time the child launches", async () => {
+    setTaskClaudeAccount('parent', 'home');
+    let atLaunch: Record<string, string> = {};
+    mockSpawnAgent.mockImplementationOnce(async (_notify: unknown, args: { taskId: string }) => {
+      atLaunch = claudeAccountEnv(args.taskId, 'project');
+    });
+    await create();
+    resetClaudeAccountChoices();
+    expect(atLaunch).toEqual({ CLAUDE_ACCOUNT: 'home' });
   });
 
   it('keeps the integration branch separate from the selected creation commit', async () => {

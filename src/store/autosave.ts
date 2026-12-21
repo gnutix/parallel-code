@@ -222,6 +222,8 @@ export function structuralSnapshot(): string {
           dockerSource: t.dockerSource,
           dockerImage: t.dockerImage,
           dockerSubTask: t.dockerSubTask,
+          claudeAccount: t.claudeAccount,
+          claudeAccountMoved: t.claudeAccountMoved,
           githubUrl: t.githubUrl,
           prUrl: t.prUrl,
           savedSelectedAgentIndex: t.savedSelectedAgentIndex,

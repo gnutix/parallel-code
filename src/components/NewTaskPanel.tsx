@@ -90,6 +90,13 @@ import { splitIncludeSelection } from '../lib/worktree-includes';
 import { theme, sectionLabelStyle, bannerStyle } from '../lib/theme';
 import { isMac } from '../lib/platform';
 import { AgentSelector } from './AgentSelector';
+import {
+  COMPUTER_ACCOUNT_HINT,
+  ClaudeAccountSelect,
+  OWN_ACCOUNT_LIMITS,
+} from './ClaudeAccountSelect';
+import { ProjectField } from './ProjectDialogParts';
+import { canChooseClaudeAccount } from '../store/claude-account-choice';
 import { NewTaskModelPicker } from './NewTaskModelPicker';
 import { modelProvider } from '../lib/agent-args';
 import { reviewerWithModel, withBrowserAccess } from '../lib/agent-handoff';
@@ -201,6 +208,12 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
   // On by default: the project's extra folders are opted out of per task.
   const [useExtraFolders, setUseExtraFolders] = createSignal(true);
   const [dockerMode, setDockerMode] = createSignal(false);
+  // '' is the computer's account.
+  const [claudeAccount, setClaudeAccount] = createSignal('');
+  const offersClaudeAccount = () =>
+    canChooseClaudeAccount() &&
+    isClaudeCommand(selectedAgent()?.command ?? '') &&
+    !(dockerMode() && store.dockerAvailable);
   const [dockerImageReady, setDockerImageReady] = createSignal<boolean | null>(null); // null = unknown
   const [dockerBuilding, setDockerBuilding] = createSignal(false);
   const [dockerBuildOutput, setDockerBuildOutput] = createSignal('');
@@ -687,6 +700,18 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
     });
   });
 
+  // Each opening, and each project picked, starts from the project's Claude account.
+  createEffect(() => {
+    const pid = selectedProjectId();
+    if (!props.open) return;
+    const retried = canvasPrefill();
+    setClaudeAccount(
+      retried?.claudeAccount !== undefined && retried.projectId === pid
+        ? retried.claudeAccount
+        : untrack(() => getProject(pid ?? '')?.claudeAccount ?? ''),
+    );
+  });
+
   // Set isolation mode from project defaults, enforce worktree if a direct task already exists
   createEffect(() => {
     const pid = selectedProjectId();
@@ -1123,6 +1148,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
           offersExtraFolders() && useExtraFolders() && !dockerMode()
             ? projectExtraFolders()
             : undefined,
+        claudeAccount: offersClaudeAccount() ? claudeAccount() || null : undefined,
         dockerMode: dockerMode() || undefined,
         dockerSource: dockerMode()
           ? projDocker
@@ -1194,6 +1220,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
             gitIsolation: gitIsolation(),
             baseBranch: baseBranch() || undefined,
             dockerMode: dockerMode(),
+            claudeAccount: claudeAccount(),
             skipPermissions: skipPermissions(),
             browserAccess: browserAccess(),
             useExtraFolders: useExtraFolders(),
@@ -1246,6 +1273,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
         gitIsolation: gitIsolation(),
         baseBranch: baseBranch() || undefined,
         dockerMode: dockerMode(),
+        claudeAccount: claudeAccount(),
         skipPermissions: skipPermissions(),
         browserAccess: browserAccess(),
         useExtraFolders: useExtraFolders(),
@@ -1564,6 +1592,21 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
               </Show>
             }
           />
+          <Show when={offersClaudeAccount()}>
+            <ProjectField
+              label="Claude account"
+              hint={
+                // Two lines are kept, so picking an account shifts nothing below.
+                <span style={{ display: 'block', 'min-height': '2lh' }}>
+                  {claudeAccount() ? OWN_ACCOUNT_LIMITS : COMPUTER_ACCOUNT_HINT}
+                </span>
+              }
+            >
+              {(id) => (
+                <ClaudeAccountSelect id={id} value={claudeAccount()} onChange={setClaudeAccount} />
+              )}
+            </ProjectField>
+          </Show>
           <Show when={selectedAgent()?.available === false ? selectedAgent() : undefined}>
             {(agent) => (
               <InlineBanner color={theme.warning}>

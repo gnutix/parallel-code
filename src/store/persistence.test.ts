@@ -4041,6 +4041,42 @@ describe('project agent env persistence', () => {
     });
   });
 
+  it('restores the Claude accounts and hands them over before tasks restore', async () => {
+    setStore(
+      produce((s) => {
+        s.tasks = {};
+      }),
+    );
+    const state = JSON.parse(stateWith({ claudeAccount: 'home' }));
+    state.tasks['task-1'].claudeAccount = 'work';
+    state.tasks['task-1'].claudeAccountMoved = true;
+    let tasksAtPush = -1;
+    mockInvoke.mockImplementation(async (channel) => {
+      if (channel === IPC.LoadAppState) return JSON.stringify(state);
+      if (channel === IPC.SetTaskClaudeAccount) tasksAtPush = Object.keys(store.tasks).length;
+    });
+    await loadState();
+    expect(tasksAtPush).toBe(0);
+    expect(mockInvoke).toHaveBeenCalledWith(IPC.SetProjectClaudeAccount, {
+      projectId: 'project-1',
+      name: 'home',
+      moved: true,
+    });
+    expect(mockInvoke).toHaveBeenCalledWith(IPC.SetTaskClaudeAccount, {
+      taskId: 'task-1',
+      name: 'work',
+      moved: true,
+    });
+    expect(store.tasks['task-1'].claudeAccount).toBe('work');
+    expect((await savedProject()).claudeAccount).toBe('home');
+  });
+
+  it('drops a saved Claude account that is not a name', async () => {
+    mockInvoke.mockResolvedValueOnce(stateWith({ claudeAccount: '--at' }));
+    await loadState();
+    expect(store.projects[0].claudeAccount).toBeUndefined();
+  });
+
   it('hands the worktree settings to the main process before tasks restore', async () => {
     setStore(
       produce((s) => {

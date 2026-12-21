@@ -19,6 +19,7 @@ import { assignFreshSessionId } from './session-ids';
 import { forgetAgentPrompts } from '../lib/prompt-history';
 import { delegationRequest, registerTaskAuthority } from './delegation';
 import { reattachLibrary } from './library-page';
+import { syncProjectClaudeAccount } from './claude-account-sync';
 
 // Pastels, plus one deeper blue so two blue projects stay distinguishable.
 export const PROJECT_COLORS = [
@@ -213,6 +214,7 @@ export function updateProject(
       | 'coverageReportPath'
       | 'verifyCommand'
       | 'agentEnv'
+      | 'claudeAccount'
       | 'evidenceChecks'
       | 'verifyAutoRun'
       | 'reviewChecks'
@@ -240,6 +242,7 @@ export function updateProject(
   >,
 ): void {
   const previousVerifyCommand = getProject(projectId)?.verifyCommand;
+  const previousClaudeAccount = getProject(projectId)?.claudeAccount;
   setStore(
     produce((s) => {
       const idx = s.projects.findIndex((p) => p.id === projectId);
@@ -268,6 +271,8 @@ export function updateProject(
         s.projects[idx].verifyCommand = updates.verifyCommand;
       if (Object.prototype.hasOwnProperty.call(updates, 'agentEnv'))
         s.projects[idx].agentEnv = updates.agentEnv;
+      if (Object.prototype.hasOwnProperty.call(updates, 'claudeAccount'))
+        s.projects[idx].claudeAccount = updates.claudeAccount;
       if (Object.prototype.hasOwnProperty.call(updates, 'evidenceChecks'))
         s.projects[idx].evidenceChecks = updates.evidenceChecks;
       // Stored only when off, matching how persistence normalizes it.
@@ -327,6 +332,12 @@ export function updateProject(
   }
   if (Object.prototype.hasOwnProperty.call(updates, 'agentEnv')) {
     void syncProjectAgentEnv(projectId, updates.agentEnv);
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(updates, 'claudeAccount') &&
+    updates.claudeAccount !== previousClaudeAccount
+  ) {
+    void syncProjectClaudeAccount(projectId, updates.claudeAccount, true);
   }
   if (
     Object.prototype.hasOwnProperty.call(updates, 'worktreeTeardownScript') ||

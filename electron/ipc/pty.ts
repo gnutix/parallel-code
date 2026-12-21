@@ -23,6 +23,7 @@ import {
   refreshWorktreeNodeModules,
 } from './git.js';
 import { loadEnvFile } from './env-file.js';
+import { claudeAccountEnv } from './claude-account-choice.js';
 import { projectAgentEnv } from './project-env.js';
 import { withAddDirMemory, withoutMissingAddDirs } from './add-dir-launch.js';
 import {
@@ -907,7 +908,10 @@ export async function spawnAgent(
 
   // Docker skips project variables: values such as `~/.claude-work` name host
   // paths the container does not mount.
-  const projectEnv = args.dockerMode ? {} : projectAgentEnv(args.projectId);
+  // The account is the host wrapper's to resolve, so Docker skips it too.
+  const projectEnv = args.dockerMode
+    ? {}
+    : { ...projectAgentEnv(args.projectId), ...claudeAccountEnv(args.taskId, args.projectId) };
   // A container's folders are not host paths, so only host launches are checked.
   if (!args.dockerMode) args = { ...args, args: withoutMissingAddDirs(command, args.args) };
   const spawnEnv = withAddDirMemory(

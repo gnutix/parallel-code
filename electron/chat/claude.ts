@@ -381,6 +381,8 @@ export class ClaudeChat implements AgentChat {
     void this.refreshContextUsage();
     // A chat runs no status line, the plan usage meter's usual source, so it
     // reports through its CLI's `/usage` instead: on connect and after turns.
+    // Not one pinned to an account: the meter shows the computer's login.
+    if (this.opts.env.CLAUDE_ACCOUNT) return;
     this.withdrawUsageFetcher = addClaudeUsageFetcher(() => this.fetchPlanUsage());
     seedClaudeUsageReport();
   }

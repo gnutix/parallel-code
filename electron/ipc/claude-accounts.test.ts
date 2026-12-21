@@ -55,13 +55,14 @@ describe('parseClaudeAccounts', () => {
     expect(parseClaudeAccounts(listing('work', { name: 'home', at }))).toEqual({
       status: 'ok',
       accounts: [
-        { ...work, canSwitch: true, current: true },
+        { ...work, canSwitch: true, canPin: false, current: true },
         {
           name: 'home',
           email: null,
           organization: null,
           plan: 'pro',
           canSwitch: true,
+          canPin: true,
           current: false,
         },
       ],

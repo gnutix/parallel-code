@@ -18,6 +18,8 @@ import {
 import { ProjectBookmarksField } from './ProjectBookmarksField';
 import { ProjectRunCommandsField } from './ProjectRunCommandsField';
 import { ProjectEnvVarsField } from './ProjectEnvVarsField';
+import { ClaudeAccountSelect, OWN_ACCOUNT_LIMITS } from './ClaudeAccountSelect';
+import { canChooseClaudeAccount } from '../store/claude-account-choice';
 import { ProjectExtraFoldersField } from './ProjectExtraFoldersField';
 import { ProjectColorPicker } from './ProjectColorPicker';
 import { ProjectIconField } from './ProjectIconField';
@@ -272,6 +274,23 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
                         </>
                       }
                     />
+                  </ProjectSection>
+                </Show>
+
+                <Show when={canChooseClaudeAccount() || form.claudeAccount()}>
+                  <ProjectSection title="Claude account">
+                    <ProjectField
+                      label="Account for new tasks"
+                      hint={`Each new task starts on it and can pick another. Tasks that exist keep theirs. ${OWN_ACCOUNT_LIMITS}`}
+                    >
+                      {(id) => (
+                        <ClaudeAccountSelect
+                          id={id}
+                          value={form.claudeAccount()}
+                          onChange={form.setClaudeAccount}
+                        />
+                      )}
+                    </ProjectField>
                   </ProjectSection>
                 </Show>
 

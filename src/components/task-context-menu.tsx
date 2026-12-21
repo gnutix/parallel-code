@@ -8,7 +8,21 @@ import { uncollapseTask } from '../store/tasks';
 import type { Task } from '../store/types';
 import { ContextMenu, type MoreMenuItem } from './chat/MoreMenu';
 import { CloseTaskDialog } from './CloseTaskDialog';
-import { CloseIcon, ExternalLinkIcon, GitMergeIcon, GitPullRequestIcon, UndoIcon } from './icons';
+import {
+  CloseIcon,
+  ExternalLinkIcon,
+  GitMergeIcon,
+  GitPullRequestIcon,
+  PersonIcon,
+  UndoIcon,
+} from './icons';
+import {
+  OWN_ACCOUNT_LIMITS,
+  cannotPinReason,
+  COMPUTER_ACCOUNT,
+  computerAccountNow,
+} from './ClaudeAccountSelect';
+import { canChooseClaudeAccount, moveTaskToClaudeAccount } from '../store/claude-account-choice';
 import { taskPrUrl } from './pr-actions';
 import { taskLinkedPrUrl } from '../store/task-prs';
 import { laterMenuItems } from './task-later-menu';
@@ -127,6 +141,52 @@ function projectChatMenuItems(task: Task): MoreMenuItem[] {
   ];
 }
 
+async function moveToAccount(task: Task, name: string | undefined): Promise<void> {
+  if (task.claudeAccount === name) return;
+  const target = name ?? 'the computer’s account';
+  const limits = name ? ` ${OWN_ACCOUNT_LIMITS}` : '';
+  if (
+    !(await confirm(
+      `Claude Code restarts in “${task.name}” and continues its conversation there, so the conversation so far is sent to that account. What it is doing now is interrupted.${limits}`,
+      { title: `Move this task to ${target}?`, okLabel: 'Move' },
+    ))
+  )
+    return;
+  try {
+    await moveTaskToClaudeAccount(task.id, name);
+  } catch (error) {
+    showNotification(`Could not move the task: ${errMessage(error)}`, {
+      durationMs: NOTIFICATION_ERROR_MS,
+    });
+  }
+}
+
+/** The accounts the task can run on; nothing to offer in a container, which has its own login. */
+function claudeAccountMenuItems(task: Task): MoreMenuItem[] {
+  if (task.dockerMode || !(canChooseClaudeAccount() || task.claudeAccount)) return [];
+  return [
+    {
+      label: 'Claude account',
+      icon: <PersonIcon size={14} />,
+      children: [
+        {
+          label: COMPUTER_ACCOUNT,
+          hint: computerAccountNow(),
+          checked: !task.claudeAccount,
+          run: () => void moveToAccount(task, undefined),
+        },
+        ...store.claudeAccounts.accounts.map((account) => ({
+          label: account.name,
+          hint: cannotPinReason(account),
+          checked: task.claudeAccount === account.name,
+          disabled: !account.canPin,
+          run: () => void moveToAccount(task, account.name),
+        })),
+      ],
+    },
+  ];
+}
+
 function taskMenuItems(task: Task, actions: TaskMenuActions): MoreMenuItem[] {
   const otherSide = actions.openOnOtherSide;
   // The PR the card links, which may be one in a nested repository.
@@ -163,6 +223,7 @@ function taskMenuItems(task: Task, actions: TaskMenuActions): MoreMenuItem[] {
     ...opens,
     ...claudeAiActions(task, actions, 'task').map((action) => ({ ...action, icon: action.icon() })),
     ...projectChatMenuItems(task),
+    ...claudeAccountMenuItems(task),
     ...setAside,
     ...endMenuItems(task, actions),
   ];

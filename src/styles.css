@@ -828,6 +828,26 @@ body.font-smoothing {
   border-radius: 1px;
 }
 
+.task-branch-account {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-right: 12px;
+  color: var(--fg-muted);
+}
+
+.task-branch-account svg {
+  flex-shrink: 0;
+}
+
+.task-branch-account-name {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-branch-existing-worktree {
   display: inline-flex;
   flex: 0 0 auto;

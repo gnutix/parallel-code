@@ -15,6 +15,7 @@ const work: ClaudeAccount = {
   organization: 'Acme',
   plan: 'team',
   canSwitch: true,
+  canPin: false,
   current: true,
 };
 const home: ClaudeAccount = {
@@ -23,6 +24,7 @@ const home: ClaudeAccount = {
   organization: null,
   plan: 'pro',
   canSwitch: true,
+  canPin: true,
   current: false,
 };
 

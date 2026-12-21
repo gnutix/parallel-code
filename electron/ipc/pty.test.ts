@@ -134,6 +134,7 @@ import {
 } from './pty.js';
 import { startAgentHookServer } from '../agent-hooks/server.js';
 import { setProjectAgentEnv } from './project-env.js';
+import { resetClaudeAccountChoices, setTaskClaudeAccount } from './claude-account-choice.js';
 import { taskCpuLimit } from '../task-cpu/controller.js';
 import { forgetSandboxedWorktree, sandboxedWorktreeOf } from './sandboxed-worktrees.js';
 
@@ -374,6 +375,22 @@ describe('spawnAgent project env', () => {
     const { args, options } = getLastSpawnCall();
     expect(options.env.PROJECT_SECRET).toBeUndefined();
     expect(getFlagValues(args, '-e')).not.toContain('PROJECT_SECRET');
+  });
+});
+
+describe('spawnAgent Claude account', () => {
+  afterEach(() => resetClaudeAccountChoices());
+
+  it("launches on the task's account, but not in Docker, whose login is its own", async () => {
+    setTaskClaudeAccount('task-1', 'home');
+    await spawnAgent(
+      createMockNotify(),
+      buildSpawnArgs({ cwd: makeTempHome([]), dockerMode: false }),
+    );
+    expect(getLastSpawnCall().options.env.CLAUDE_ACCOUNT).toBe('home');
+
+    await spawnAgent(createMockNotify(), buildSpawnArgs());
+    expect(getFlagValues(getLastSpawnCall().args, '-e')).not.toContain('CLAUDE_ACCOUNT');
   });
 });
 

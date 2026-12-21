@@ -232,6 +232,11 @@ import {
 } from '../shared/ask-code-models.js';
 import { listCodexModels } from './codex-models.js';
 import { getSystemMonospaceFonts } from './system-fonts.js';
+import {
+  cancelClaudeAccountSwitch,
+  listClaudeAccounts,
+  switchClaudeAccount,
+} from './claude-accounts.js';
 import { fetchClaudeUsage, requestClaudeUsageReport } from './claude-usage.js';
 import { fetchCodexUsage } from './codex-usage.js';
 import path from 'path';
@@ -2969,6 +2974,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return fetchClaudeUsage();
   });
   ipcMain.handle(IPC.GetCodexUsage, () => fetchCodexUsage());
+  ipcMain.handle(IPC.GetClaudeAccounts, () => listClaudeAccounts());
+  ipcMain.handle(IPC.SwitchClaudeAccount, (_e, args: unknown) => switchClaudeAccount(args));
+  ipcMain.handle(IPC.CancelClaudeAccountSwitch, () => cancelClaudeAccountSwitch());
   ipcMain.handle(IPC.GetResourceUsage, () => getResourceSnapshot());
   ipcMain.handle(IPC.GetTaskCpuLimit, () => taskCpuLimit.get());
   ipcMain.handle(IPC.SetTaskCpuLimit, (_event, input: unknown) => taskCpuLimit.set(input));

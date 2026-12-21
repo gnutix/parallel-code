@@ -90,6 +90,8 @@ import {
   stopTaskStatusPolling,
   startUsagePolling,
   stopUsagePolling,
+  startClaudeAccountsPolling,
+  stopClaudeAccountsPolling,
   navigateRow,
   navigateColumn,
   navigateTask,
@@ -703,6 +705,7 @@ function App() {
     setupAutosave();
     startTaskStatusPolling();
     startUsagePolling();
+    startClaudeAccountsPolling();
 
     const stopNotificationWatcher = startDesktopNotificationWatcher(windowFocused);
     const stopFinishRequestWatcher = startFinishRequestWatcher(windowFocused);
@@ -989,6 +992,7 @@ function App() {
       cleanupShortcuts();
       stopTaskStatusPolling();
       stopUsagePolling();
+      stopClaudeAccountsPolling();
       stopMCPListeners();
       stopNotificationWatcher();
       stopFinishRequestWatcher();

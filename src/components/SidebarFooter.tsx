@@ -13,6 +13,7 @@ import { IPC } from '../../electron/ipc/channels';
 import { invoke } from '../lib/ipc';
 import { theme } from '../lib/theme';
 import { alt, mod } from '../lib/platform';
+import { ClaudeAccountSwitcher } from './ClaudeAccountSwitcher';
 import { ContributeDialog } from './ContributeDialog';
 import { FeatureHint } from './FeatureHint';
 import { ChevronDownAltIcon, GitPullRequestIcon, IdeaIcon, KeyboardIcon, PhoneIcon } from './icons';
@@ -182,6 +183,7 @@ export function SidebarFooter(props: { onConnectPhone: () => void }) {
       >
         If Parallel Code is saving you time, a star on GitHub helps other developers find it.
       </FeatureHint>
+      <ClaudeAccountSwitcher />
       <ContributeDialog open={showContribute()} onClose={() => setShowContribute(false)} />
     </div>
   );

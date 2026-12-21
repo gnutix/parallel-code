@@ -321,6 +321,13 @@ export {
   stopMCPStatusPolling,
 } from './mcpStatus';
 export { refreshUsage, startUsagePolling, stopUsagePolling, USAGE_PROVIDERS } from './usage';
+export {
+  cancelClaudeAccountSwitch,
+  refreshClaudeAccounts,
+  startClaudeAccountsPolling,
+  stopClaudeAccountsPolling,
+  switchClaudeAccount,
+} from './claude-accounts';
 
 export {
   setMcpOrchestrationEnabled,

@@ -175,6 +175,7 @@ export const [store, setStore] = createStore<AppStore>({
   activeCustomThemeId: null,
   mcpStatus: { running: false, port: null, coordinatorTaskId: null, mcpConfigPath: null },
   usage: { claude: { ...EMPTY_USAGE }, codex: { ...EMPTY_USAGE } },
+  claudeAccounts: { status: 'idle', accounts: [], scheduled: null, busy: false },
 });
 
 type CleanupPanelStore = Pick<

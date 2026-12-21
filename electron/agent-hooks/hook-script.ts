@@ -90,6 +90,9 @@ payload=$({ command -p cat 2>/dev/null || cat; })
 case "$payload" in
 *'"rate_limits"'*)
   (
+    # A session pinned to an account reports that account's numbers, and the
+    # meter shows the computer's login.
+    [ -z "\${CLAUDE_ACCOUNT-}" ] || exit 0
     [ -n "\${${HOOK_ENV_ENDPOINT}-}" ] || exit 0
     [ -r "$${HOOK_ENV_ENDPOINT}" ] || exit 0
     . "$${HOOK_ENV_ENDPOINT}" 2>/dev/null || exit 0

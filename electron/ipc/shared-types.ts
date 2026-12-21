@@ -522,6 +522,8 @@ export interface ClaudeAccount {
   plan: string | null;
   /** Its login is stored, so the computer's sessions can be switched to it. */
   canSwitch: boolean;
+  /** A token of its own is stored, so single tasks can run on it. */
+  canPin: boolean;
   /** The login Claude Code sessions use now. */
   current: boolean;
 }

@@ -52,6 +52,8 @@ import {
   syncProjectWorktreeSettings,
 } from './projects';
 import { sanitizeEnvVars } from '../../electron/shared/env-vars';
+import { isClaudeAccountName } from '../../electron/shared/claude-account-name';
+import { syncProjectClaudeAccount, syncTaskClaudeAccount } from './claude-account-sync';
 import { markAgentSpawned } from './taskStatus';
 import { isAgentSuspended, SUSPENDED_SIGNAL } from './agent-suspend';
 import {
@@ -490,6 +492,8 @@ function toPersistedTask(task: Task, agentDefs: AgentDef[], collapsed?: boolean)
     dockerSource: task.dockerSource,
     dockerImage: task.dockerImage,
     dockerSubTask: task.dockerSubTask,
+    claudeAccount: task.claudeAccount,
+    claudeAccountMoved: task.claudeAccountMoved,
     githubUrl: task.githubUrl,
     prUrl: task.prUrl,
     cloudSessionId: task.cloudSessionId,
@@ -1014,6 +1018,7 @@ export async function loadState(): Promise<void> {
     // A task closed since is skipped when used; see documentTaskFor.
     p.documentTaskId = typeof p.documentTaskId === 'string' ? p.documentTaskId : undefined;
     p.agentEnv = sanitizeEnvVars(p.agentEnv);
+    p.claudeAccount = isClaudeAccountName(p.claudeAccount) ? p.claudeAccount : undefined;
     p.worktreeSetupScript = sanitizeWorktreeScript(p.worktreeSetupScript);
     p.worktreeTeardownScript = sanitizeWorktreeScript(p.worktreeTeardownScript);
     p.worktreeSuspendScript = sanitizeWorktreeScript(p.worktreeSuspendScript);
@@ -1091,12 +1096,19 @@ export async function loadState(): Promise<void> {
     }).catch((error: unknown) => console.warn('Could not restore project permissions:', error));
     // Before store insertion too: terminals spawn as soon as their tasks mount.
     await syncProjectAgentEnv(project.id, project.agentEnv);
+    await syncProjectClaudeAccount(project.id, project.claudeAccount);
     await syncProjectWorktreeSettings(project.id, project);
   }
   const detachedRestores: string[] = [];
   for (const task of Object.values(raw.tasks)) {
     const legacy = task as PersistedTask & { directMode?: boolean };
     task.gitIsolation = legacy.gitIsolation ?? (legacy.directMode ? 'direct' : 'worktree');
+    // Every task, one on the computer's login too, or the project's default would apply.
+    await syncTaskClaudeAccount({
+      id: task.id,
+      claudeAccount: isClaudeAccountName(task.claudeAccount) ? task.claudeAccount : undefined,
+      claudeAccountMoved: task.claudeAccountMoved,
+    }).catch((error: unknown) => console.warn('Could not restore a Claude account:', error));
     if (!task.coordinatedBy) continue;
     const coordinator = raw.tasks[task.coordinatedBy];
     if (coordinator) {
@@ -1517,6 +1529,8 @@ export async function loadState(): Promise<void> {
               : undefined,
           dockerImage: typeof pt.dockerImage === 'string' ? pt.dockerImage : undefined,
           dockerSubTask: pt.dockerMode === true && pt.dockerSubTask === true ? true : undefined,
+          claudeAccount: isClaudeAccountName(pt.claudeAccount) ? pt.claudeAccount : undefined,
+          claudeAccountMoved: pt.claudeAccountMoved === true ? true : undefined,
           githubUrl: pt.githubUrl,
           prUrl: pt.prUrl,
           cloudSessionId: isClaudeSessionId(pt.cloudSessionId) ? pt.cloudSessionId : undefined,
@@ -1692,6 +1706,8 @@ export async function loadState(): Promise<void> {
               : undefined,
           dockerImage: typeof pt.dockerImage === 'string' ? pt.dockerImage : undefined,
           dockerSubTask: pt.dockerMode === true && pt.dockerSubTask === true ? true : undefined,
+          claudeAccount: isClaudeAccountName(pt.claudeAccount) ? pt.claudeAccount : undefined,
+          claudeAccountMoved: pt.claudeAccountMoved === true ? true : undefined,
           githubUrl: pt.githubUrl,
           prUrl: pt.prUrl,
           cloudSessionId: isClaudeSessionId(pt.cloudSessionId) ? pt.cloudSessionId : undefined,

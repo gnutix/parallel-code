@@ -30,6 +30,7 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   GitHubMarkIcon,
+  PersonIcon,
   TerminalSmallIcon,
   ToolsIcon,
 } from './icons';
@@ -449,6 +450,17 @@ export function TaskBranchInfoBar(props: TaskBranchInfoBarProps) {
             style={{ ...warningChipStyle, 'margin-right': '12px' }}
           >
             → {d().branch}
+          </span>
+        )}
+      </Show>
+      <Show when={props.task.claudeAccount}>
+        {(name) => (
+          <span
+            class="task-branch-account"
+            title={`This task runs on the Claude account ${name()}. Right-click the task in the sidebar to change it.`}
+          >
+            <PersonIcon size={12} />
+            <span class="task-branch-account-name">{name()}</span>
           </span>
         )}
       </Show>

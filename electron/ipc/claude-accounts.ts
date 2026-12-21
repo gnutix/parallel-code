@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { errMessage } from '../log.js';
+import { isClaudeAccountName } from '../shared/claude-account-name.js';
 import { forgetClaudeUsage } from './claude-usage.js';
 import type { ClaudeAccount, ClaudeAccountSwitch, ClaudeAccountsResult } from './shared-types.js';
 
@@ -20,8 +21,6 @@ const COMMAND = 'claude-account';
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 1024 * 1024;
 
-/** Also keeps a name from being read as an option. */
-const ACCOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CLOCK_TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
 type Run = (args: string[]) => Promise<string>;
@@ -59,9 +58,9 @@ export function parseClaudeAccounts(
   if (!isRecord(parsed) || !Array.isArray(parsed.accounts)) return null;
   const accounts = parsed.accounts.flatMap((raw): ClaudeAccount[] => {
     if (!isRecord(raw)) return [];
-    const name = text(raw.name);
+    const name = raw.name;
     // A name the app could not pass back safely is one it cannot switch to.
-    if (!name || !ACCOUNT_NAME.test(name)) return [];
+    if (!isClaudeAccountName(name)) return [];
     return [
       {
         name,
@@ -69,6 +68,7 @@ export function parseClaudeAccounts(
         organization: text(raw.organization),
         plan: text(raw.plan),
         canSwitch: raw.login === true,
+        canPin: raw.token === true,
         current: raw.current === true,
       },
     ];
@@ -145,7 +145,7 @@ export async function switchClaudeAccount(
   input: unknown,
   run: Run = runCommand,
 ): Promise<ClaudeAccountsResult> {
-  if (!isRecord(input) || typeof input.name !== 'string' || !ACCOUNT_NAME.test(input.name)) {
+  if (!isRecord(input) || !isClaudeAccountName(input.name)) {
     throw new Error('Not an account name');
   }
   const args = ['use', input.name, ...scheduleArgs(input)];

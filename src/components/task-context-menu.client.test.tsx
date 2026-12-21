@@ -121,6 +121,46 @@ it('offers Remote Control and the cloud handoff in the Claude terminal menu', ()
   expect(item('Continue in cloud…')).toBeDefined();
 });
 
+const account = (name: string, canPin: boolean, current: boolean) => ({
+  name,
+  email: null,
+  organization: null,
+  plan: null,
+  canSwitch: true,
+  canPin,
+  current,
+});
+
+it('offers the Claude accounts a task can run on, with its own one checked', () => {
+  setStore('claudeAccounts', {
+    status: 'ok',
+    accounts: [account('work', false, true), account('home', true, false)],
+  });
+  setup({}, { claudeAccount: 'home' });
+  openMenu();
+  item('Claude account')?.click();
+  const rows = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  expect(rows.map((row) => row.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true']);
+  expect(rows[0].textContent).toContain('now work');
+  // No token is stored for it, so it cannot be given to a single task.
+  expect(rows[1].disabled).toBe(true);
+  expect(rows[1].textContent).toContain('needs a token');
+  expect(rows[2].disabled).toBe(false);
+});
+
+it('has no account choice without a token, or in Docker', () => {
+  setStore('claudeAccounts', { status: 'ok', accounts: [account('work', false, true)] });
+  setup({}, { claudeAccount: undefined });
+  openMenu();
+  expect(item('Claude account')).toBeUndefined();
+  dispose?.();
+  setStore('claudeAccounts', { accounts: [account('home', true, false)] });
+  setup({}, { dockerMode: true });
+  openMenu();
+  expect(item('Claude account')).toBeUndefined();
+  setStore('claudeAccounts', { status: 'idle', accounts: [] });
+});
+
 it('keeps Remote Control status out of the task menu', () => {
   setup({ remoteControlGeneration: 1 });
   openMenu();

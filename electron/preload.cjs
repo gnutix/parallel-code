@@ -214,6 +214,8 @@ const ALLOWED_CHANNELS = new Set([
   'get_claude_accounts',
   'switch_claude_account',
   'cancel_claude_account_switch',
+  'set_project_claude_account',
+  'set_task_claude_account',
   'get_resource_usage',
   'get_task_cpu_limit',
   'set_task_cpu_limit',

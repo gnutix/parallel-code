@@ -35,6 +35,8 @@ export function createProjectSettingsForm() {
   const [bookmarks, setBookmarks] = createSignal<TerminalBookmark[]>([]);
   const [runCommands, setRunCommands] = createSignal<RunCommand[]>([]);
   const [agentEnv, setAgentEnv] = createSignal<EnvDraft[]>([]);
+  // '' is the computer's account.
+  const [claudeAccount, setClaudeAccount] = createSignal('');
   const [extraFolders, setExtraFolders] = createSignal<string[]>([]);
   const [setupScript, setSetupScript] = createSignal('');
   const [teardownScript, setTeardownScript] = createSignal('');
@@ -64,6 +66,7 @@ export function createProjectSettingsForm() {
     setBookmarks(p.terminalBookmarks ? [...p.terminalBookmarks] : []);
     setRunCommands(p.runCommands ? [...p.runCommands] : []);
     setAgentEnv(envDraftsFrom(p.agentEnv));
+    setClaudeAccount(p.claudeAccount ?? '');
     setExtraFolders(p.extraFolders ? [...p.extraFolders] : []);
     setSetupScript(p.worktreeSetupScript ?? '');
     setTeardownScript(p.worktreeTeardownScript ?? '');
@@ -93,6 +96,7 @@ export function createProjectSettingsForm() {
       terminalBookmarks: bookmarks(),
       runCommands: runCommands().length > 0 ? runCommands() : undefined,
       agentEnv: finalizeEnvDrafts(agentEnv()),
+      claudeAccount: claudeAccount() || undefined,
       extraFolders: extraFolders().length > 0 ? extraFolders() : undefined,
       worktreeSetupScript: setupScript().trim() ? setupScript() : undefined,
       worktreeTeardownScript: teardownScript().trim() ? teardownScript() : undefined,
@@ -137,6 +141,8 @@ export function createProjectSettingsForm() {
     setRunCommands,
     agentEnv,
     setAgentEnv,
+    claudeAccount,
+    setClaudeAccount,
     extraFolders,
     setExtraFolders,
     setupScript,

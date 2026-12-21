@@ -207,6 +207,8 @@
   "GetClaudeAccounts": "get_claude_accounts",
   "SwitchClaudeAccount": "switch_claude_account",
   "CancelClaudeAccountSwitch": "cancel_claude_account_switch",
+  "SetProjectClaudeAccount": "set_project_claude_account",
+  "SetTaskClaudeAccount": "set_task_claude_account",
   "GetResourceUsage": "get_resource_usage",
   "GetTaskCpuLimit": "get_task_cpu_limit",
   "SetTaskCpuLimit": "set_task_cpu_limit",

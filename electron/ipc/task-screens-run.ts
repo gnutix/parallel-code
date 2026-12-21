@@ -167,7 +167,7 @@ export function startCapture(opts: {
   onStep: (step: string) => void;
 }): CaptureProcess {
   const tag = randomUUID();
-  const env = { ...askCodeEnv(opts.envFile, opts.projectId), [RUN_TAG_ENV]: tag };
+  const env = { ...askCodeEnv(opts.envFile, opts.projectId, opts.taskId), [RUN_TAG_ENV]: tag };
   const proc = spawnClaude({ ...opts, env });
   liveRuns.set(tag, () => signalRun(tag, proc, 'SIGKILL'));
   let ended = false;

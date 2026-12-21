@@ -30,6 +30,11 @@ import { listTaskImages, readTaskImage, taskImageError } from '../remote/task-im
 import { openHtmlPage } from '../html-page/register.js';
 import { loadEnvFile } from './env-file.js';
 import { registerAttentionHandlers } from './register-attention.js';
+import {
+  claudeAccountEnv,
+  setProjectClaudeAccount,
+  setTaskClaudeAccount,
+} from './claude-account-choice.js';
 import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
 import { withAddDirMemory } from './add-dir-launch.js';
 import { setProjectWorktreeSettings } from './project-worktree.js';
@@ -626,11 +631,10 @@ export function registerAllHandlers(win: BrowserWindow): void {
           extraArgs: args.extraArgs,
           extraFolders: args.extraFolders,
           env: withAddDirMemory(
-            buildPtySpawnEnv(
-              {},
-              args.envFile ? loadEnvFile(args.envFile) : {},
-              projectAgentEnv(args.projectId),
-            ),
+            buildPtySpawnEnv({}, args.envFile ? loadEnvFile(args.envFile) : {}, {
+              ...projectAgentEnv(args.projectId),
+              ...claudeAccountEnv(taskId, args.projectId),
+            }),
             command,
             // The SDK hands each additional directory to the CLI as these flags.
             (args.extraFolders ?? []).flatMap((folder: string) => ['--add-dir', folder]),
@@ -1767,6 +1771,16 @@ If you allow it, this agent session can start more tasks in that project until t
   ipcMain.handle(IPC.SetProjectAgentEnv, (_e, args) => {
     assertString(args.projectId, 'projectId');
     setProjectAgentEnv(args.projectId, args.env);
+  });
+
+  ipcMain.handle(IPC.SetProjectClaudeAccount, (_e, args) => {
+    assertString(args.projectId, 'projectId');
+    setProjectClaudeAccount(args.projectId, args.name, args.moved);
+  });
+
+  ipcMain.handle(IPC.SetTaskClaudeAccount, (_e, args) => {
+    assertString(args.taskId, 'taskId');
+    setTaskClaudeAccount(args.taskId, args.name, args.moved);
   });
 
   ipcMain.handle(IPC.SetProjectWorktreeSettings, (_e, args) => {

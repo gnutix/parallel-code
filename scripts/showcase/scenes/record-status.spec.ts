@@ -30,10 +30,7 @@ test('record status: Claude Code approval, finish and interrupt', async () => {
   test.setTimeout(300_000);
   const { page, close } = await launchShowcaseApp({ realAgents: ['claude'] });
   try {
-    await page
-      .locator('.sidebar-panel')
-      .getByRole('button', { name: 'New task', exact: true })
-      .click();
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('radio', { name: /Claude Code/ }).click();
     await page
       .getByPlaceholder('What should the agent work on?')
@@ -67,10 +64,7 @@ test('record status: Claude Code asks a question', async () => {
   test.setTimeout(300_000);
   const { page, close } = await launchShowcaseApp({ realAgents: ['claude'] });
   try {
-    await page
-      .locator('.sidebar-panel')
-      .getByRole('button', { name: 'New task', exact: true })
-      .click();
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('radio', { name: /Claude Code/ }).click();
     await page
       .getByPlaceholder('What should the agent work on?')
@@ -96,10 +90,7 @@ test('record status: Codex approval, finish and interrupt', async () => {
   test.setTimeout(300_000);
   const { page, close } = await launchShowcaseApp({ realAgents: ['codex'] });
   try {
-    await page
-      .locator('.sidebar-panel')
-      .getByRole('button', { name: 'New task', exact: true })
-      .click();
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('radio', { name: /Codex/ }).click();
     await page
       .getByPlaceholder('What should the agent work on?')

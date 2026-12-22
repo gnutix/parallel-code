@@ -631,7 +631,6 @@ export async function saveState(): Promise<void> {
     linksCardAdded: true,
     reviewGuidance: store.reviewGuidance.trim() || undefined,
     showSidebarTips: store.showSidebarTips,
-    showSidebarProgress: store.showSidebarProgress,
     showUsageAsUsed: store.showUsageAsUsed || undefined,
     sidebarNeedsInputFirst: store.sidebarNeedsInputFirst,
     projectsCollapsed: store.projectsCollapsed,
@@ -878,7 +877,6 @@ interface LegacyPersistedState {
   linksCardAdded?: unknown;
   reviewGuidance?: unknown;
   showSidebarTips?: unknown;
-  showSidebarProgress?: unknown;
   showUsageAsUsed?: unknown;
   sidebarNeedsInputFirst?: unknown;
   projectsCollapsed?: unknown;
@@ -1260,8 +1258,6 @@ export async function loadState(): Promise<void> {
       s.reviewGuidance =
         typeof raw.reviewGuidance === 'string' ? raw.reviewGuidance.slice(0, 4_000) : '';
       s.showSidebarTips = typeof raw.showSidebarTips === 'boolean' ? raw.showSidebarTips : true;
-      s.showSidebarProgress =
-        typeof raw.showSidebarProgress === 'boolean' ? raw.showSidebarProgress : true;
       s.showUsageAsUsed = raw.showUsageAsUsed === true;
       s.sidebarNeedsInputFirst =
         typeof raw.sidebarNeedsInputFirst === 'boolean' ? raw.sidebarNeedsInputFirst : true;

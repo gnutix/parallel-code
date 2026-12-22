@@ -783,7 +783,6 @@ export interface PersistedState {
   linksCardAdded?: boolean;
   reviewGuidance?: string;
   showSidebarTips?: boolean;
-  showSidebarProgress?: boolean;
   showUsageAsUsed?: boolean;
   sidebarNeedsInputFirst?: boolean;
   projectsCollapsed?: boolean;
@@ -968,7 +967,6 @@ export interface AppStore {
   /** The user's own notes for the task reviewer, added to its instructions. */
   reviewGuidance: string;
   showSidebarTips: boolean;
-  showSidebarProgress: boolean;
   showUsageAsUsed: boolean;
   /** Pin tasks that are waiting on an answer to the top of the sidebar task
    *  list, newest question first. */

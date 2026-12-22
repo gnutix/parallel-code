@@ -189,7 +189,6 @@ export {
   setBriefModel,
   setReviewGuidance,
   setShowSidebarTips,
-  setShowSidebarProgress,
   setShowUsageAsUsed,
   setSidebarNeedsInputFirst,
   setArchivedChildrenShown,
@@ -283,7 +282,6 @@ export {
   getTaskChecks,
   isCheckSuiteBusy,
 } from './check-suite-state';
-export { getMergedTasksTodayCount } from './completion';
 export {
   createTerminal,
   closeTerminal,

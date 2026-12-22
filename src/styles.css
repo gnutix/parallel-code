@@ -5869,32 +5869,6 @@ html[data-look='islands-light'] .window-title-icon {
   margin-left: 2px;
 }
 
-.sidebar-footer-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 6px 0;
-  border-top: 1px solid var(--border-subtle);
-  font-variant-numeric: tabular-nums;
-}
-
-.sidebar-footer-stat {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.sidebar-footer-stat strong {
-  color: var(--fg);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
 .sidebar-footer-connection {
   display: flex;
   align-items: center;

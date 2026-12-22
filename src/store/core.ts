@@ -94,7 +94,6 @@ export const [store, setStore] = createStore<AppStore>({
   cardsOfferPending: false,
   reviewGuidance: '',
   showSidebarTips: true,
-  showSidebarProgress: true,
   showUsageAsUsed: false,
   sidebarNeedsInputFirst: true,
   taskProjectFilter: null,

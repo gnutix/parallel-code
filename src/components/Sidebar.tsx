@@ -9,7 +9,6 @@ import { errMessage } from '../lib/log';
 import {
   store,
   pickAndAddProject,
-  toggleNewTaskPanel,
   setActiveTask,
   reorderTaskVisually,
   getTaskDotStatus,
@@ -58,7 +57,6 @@ import { invoke } from '../lib/ipc';
 import { IPC } from '../../electron/ipc/channels';
 import type { ImportableWorktree } from '../ipc/types';
 import { prefersMotion } from '../lib/reducedMotion';
-import { withViewTransitionOffBoard } from '../store/project-pages';
 import { isTaskBackgrounded } from '../store/background-tasks';
 import { hasTrayEntry } from '../store/sidebar-attention';
 import { getCiGlyphState } from '../store/pr-checks-state';
@@ -788,37 +786,10 @@ export function Sidebar() {
 
         <div style={{ height: '1px', background: theme.border }} />
 
-        {/* New task / Add project button */}
-        <Show
-          when={codeProjects().length > 0}
-          fallback={
-            <button
-              class="icon-btn sidebar-create-btn"
-              onClick={() => void addCodeProject()}
-              style={{
-                background: 'transparent',
-                border: `1px solid ${theme.border}`,
-                'border-radius': 'var(--radius-md)',
-                padding: '8px 14px',
-                color: theme.fgMuted,
-                cursor: 'pointer',
-                'font-size': sf(13),
-                'font-weight': '500',
-                display: 'flex',
-                'align-items': 'center',
-                'justify-content': 'center',
-                gap: '6px',
-                width: '100%',
-              }}
-            >
-              <FolderIcon size={14} />
-              Add project
-            </button>
-          }
-        >
+        <Show when={codeProjects().length === 0}>
           <button
             class="icon-btn sidebar-create-btn"
-            onClick={() => withViewTransitionOffBoard(() => toggleNewTaskPanel(true))}
+            onClick={() => void addCodeProject()}
             style={{
               background: 'transparent',
               border: `1px solid ${theme.border}`,
@@ -835,8 +806,8 @@ export function Sidebar() {
               width: '100%',
             }}
           >
-            <PlusLargeIcon size={14} />
-            New task
+            <FolderIcon size={14} />
+            Add project
           </button>
         </Show>
 

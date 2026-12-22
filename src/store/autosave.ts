@@ -83,7 +83,6 @@ export function structuralSnapshot(): string {
     cardsOfferPending: store.cardsOfferPending,
     reviewGuidance: store.reviewGuidance,
     showSidebarTips: store.showSidebarTips,
-    showSidebarProgress: store.showSidebarProgress,
     showUsageAsUsed: store.showUsageAsUsed,
     sidebarNeedsInputFirst: store.sidebarNeedsInputFirst,
     projectsCollapsed: store.projectsCollapsed,

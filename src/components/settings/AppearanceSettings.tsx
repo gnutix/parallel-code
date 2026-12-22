@@ -11,7 +11,6 @@ import {
   setShowPlans,
   setShowPromptInput,
   setShowSidebarTips,
-  setShowSidebarProgress,
   setShowUsageAsUsed,
   setSidebarNeedsInputFirst,
   setFontSmoothing,
@@ -143,13 +142,7 @@ export function AppearanceSettings(props: { fonts: string[] }) {
           label="Pin actions that need attention to the top of the sidebar"
           checked={store.sidebarNeedsInputFirst}
           onChange={setSidebarNeedsInputFirst}
-          description="Questions, reviews, and coordination failures appear directly under New task"
-        />
-        <SettingsCheckboxRow
-          label="Show progress section in sidebar"
-          checked={store.showSidebarProgress}
-          onChange={setShowSidebarProgress}
-          description="Show today’s local task and tracked PR merge count when nonzero"
+          description="Questions, reviews, and coordination failures appear directly above the task list"
         />
         <SettingsCheckboxRow
           label="Show tips section in sidebar"

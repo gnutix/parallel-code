@@ -3716,6 +3716,7 @@ describe('project coordinator', () => {
         ['other', 'Other App'],
       ])
         service.updatePolicy({ projectId, projectName, allowPeerAccess: false });
+      await service.request({ action: 'crossProjectTaskSetting', enabled: true });
       await expect(
         create(lead, 'r1', 'Fix the login flow', { project: 'Other App' }),
       ).resolves.toMatchObject({ status: 'awaiting_approval' });

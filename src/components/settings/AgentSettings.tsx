@@ -54,7 +54,9 @@ export function AgentSettings() {
             label="Keep idle conversations' prompt cache warm"
             checked={store.keepWarmEnabled}
             onChange={setKeepWarmEnabled}
-            description={'Sends an open Claude Code task that sits idle at its prompt a tiny prompt, answered with a bare "ok", before its cache expires. Tasks that need you, hold a draft, have something queued or are driven by a coordinator are left alone.'}
+            description={
+              'Sends an open Claude Code task that sits idle at its prompt a tiny prompt, answered with a bare "ok", before its cache expires. Tasks that need you, hold a draft, have something queued or are driven by a coordinator are left alone.'
+            }
           />
           {/* Disabled rather than hidden, so the switch above doesn't move what follows. */}
           <SettingsNumber

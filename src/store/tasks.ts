@@ -16,7 +16,11 @@ import { invoke, Channel } from '../lib/ipc';
 import { asStoreVerificationRun } from '../lib/verification-run';
 import { sanitizeExtraFolders, supportsExtraFolders } from '../lib/extra-folders';
 import { IPC } from '../../electron/ipc/channels';
-import { getSkipPermissionsArgs } from '../../electron/shared/skip-permissions';
+import {
+  getSkipPermissionsArgs,
+  resolveSkipPermissionsArgs,
+} from '../../electron/shared/skip-permissions';
+import { withoutBypassArgs } from '../lib/agent-handoff';
 import { CANVAS_INSTRUCTIONS } from '../../electron/shared/canvas-view';
 import { taskSuggestionIdeaText } from '../../electron/shared/task-suggestion';
 import { AGENT_INPUT_WAITING_MESSAGE } from '../../electron/shared/terminal-input';
@@ -69,6 +73,7 @@ import { errMessage, warn as logWarn } from '../lib/log';
 import { cleanTaskName } from '../lib/clean-task-name';
 import { prefersMotion } from '../lib/reducedMotion';
 import { releaseBoardSidePanel } from './project-pages';
+import { clearProjectChatDecision } from './project-chat-decision';
 import type {
   AgentDef,
   CreatePrTaskResult,
@@ -882,6 +887,7 @@ export async function mergeTask(
   });
   // Merged by any route, e.g. the Finish dialog: the agent's request to finish is done,
   // and a saved one would keep offering Merge on a task that stays open.
+  hideFinishedTurn(taskId);
   if (store.tasks[taskId]?.finishRequest) setStore('tasks', taskId, 'finishRequest', undefined);
   const merged = `Merged “${task.name}” into ${mergeResult.main_branch} · +${mergeResult.lines_added} −${mergeResult.lines_removed}`;
   if (mergeResult.warning)
@@ -1028,6 +1034,12 @@ async function submitToAgent(
   }
 }
 
+/** Takes the task off Project chat's list of finished tasks until it finishes another turn. */
+export function hideFinishedTurn(taskId: string): void {
+  if (store.tasks[taskId]?.finishedTurn)
+    setStore('tasks', taskId, 'finishedTurn', { hidden: true });
+}
+
 export async function sendPrompt(
   taskId: string,
   agentId: string,
@@ -1035,6 +1047,8 @@ export async function sendPrompt(
   options: TerminalWriteOptions & {
     /** Recheck a document prompt's target, then let the PTY submit it without interleaving input. */
     assertDocumentTarget?: () => void;
+    /** Recheck automatic input after an asynchronous first-prompt memory read. */
+    canSend?: () => boolean;
     /** App-composed prompts carry their own canvas contract, so none is appended. */
     appPrompt?: boolean;
     /** Images attached in the chat composer; terminal agents take text only. */
@@ -1075,6 +1089,7 @@ export async function sendPrompt(
     if (memory) effectiveText += `\n\n---\n${memory}`;
   }
 
+  if (options.canSend && !options.canSend()) throw new AgentInputBusyError('Delivery deferred.');
   options.assertDocumentTarget?.();
   if (isAgentChat(task, agentId)) {
     const withChatGuidance = !options.appPrompt && canvasGuidanceDue(agentId, text);
@@ -1086,6 +1101,7 @@ export async function sendPrompt(
       text: effectiveText,
       ...(options.images?.length ? { images: options.images } : {}),
     });
+    clearProjectChatDecision(taskId);
     if (withChatGuidance) markCanvasGuided(agentId, chatGeneration);
     setTaskLastInputAt(taskId);
     setLastPrompt(taskId, text, agentId);
@@ -1122,6 +1138,9 @@ export async function sendPrompt(
   }
   markAgentBusy(agentId);
   if (options.keepWarm) return;
+  // Whoever sends Project chat a message answers, or moves past, the decision it
+  // flagged; only once delivered, so a failed send keeps the card.
+  clearProjectChatDecision(taskId);
   if (!options.assertDocumentTarget) {
     // App sends bypass xterm's onData handler. A document send starts with an empty
     // terminal and replays new keystrokes after Enter, so its draft flag must stand.
@@ -1648,8 +1667,29 @@ interface MCPTaskCreatedEvent {
   preambleFileExistedBefore?: boolean;
   agentCommand?: string;
   agentArgs?: string[];
+  agentSkipArgs?: string[];
   mcpLaunchArgs?: string[];
   skipPermissions?: boolean;
+}
+
+/** The definition a sub-task's pane keeps for its later launches and resumes. */
+function createdTaskAgentDef(evt: MCPTaskCreatedEvent): AgentDef {
+  const cmd = evt.agentCommand ?? 'claude';
+  // Resolved, not empty: a def without skip args strands a sub-task carrying
+  // skipPermissions: true on a bare launch.
+  const skipArgs = evt.agentSkipArgs ?? getSkipPermissionsArgs(cmd);
+  const sameCommand = store.availableAgents.filter((a) => a.command === cmd);
+  // Custom agents can share a command (`npx`) and differ in their skip args.
+  const matchedDef =
+    sameCommand.find((a) => resolveSkipPermissionsArgs(a).join(' ') === skipArgs.join(' ')) ??
+    sameCommand[0];
+  const def: AgentDef = {
+    ...(matchedDef ?? { id: cmd, name: cmd, command: cmd, resume_args: [], description: '' }),
+    args: evt.agentArgs ?? matchedDef?.args ?? [],
+    skip_permissions_args: skipArgs,
+  };
+  // The main process strips only the launch args; it never sees the resume args.
+  return evt.skipPermissions ? def : withoutBypassArgs(def);
 }
 
 let activeMCPListenersCleanup: (() => void) | undefined;
@@ -1707,25 +1747,10 @@ export function initMCPListeners(): () => void {
         claudeAccount: store.tasks[evt.coordinatorTaskId]?.claudeAccount,
       };
 
-      const cmd = evt.agentCommand ?? 'claude';
-      const matchedDef = store.availableAgents?.find((a) => a.command === cmd);
-      const agentDef = matchedDef ?? {
-        id: cmd,
-        name: cmd,
-        command: cmd,
-        args: evt.agentArgs ?? [],
-        resume_args: [],
-        // Resolved, not empty: this def is synthesised when availableAgents has
-        // no entry for the coordinator's command, and an empty list here strands
-        // a sub-task carrying skipPermissions: true on a bare launch.
-        skip_permissions_args: getSkipPermissionsArgs(cmd),
-        description: '',
-      };
-
       const agent = createAgentRecord({
         id: evt.agentId,
         taskId: evt.taskId,
-        def: matchedDef ? { ...matchedDef, args: evt.agentArgs ?? matchedDef.args } : agentDef,
+        def: createdTaskAgentDef(evt),
         attachExisting: true,
       });
 
@@ -2088,6 +2113,7 @@ export function retryTaskMcpStartup(taskId: string): Promise<void> {
       verifyCommand: getProject(task.projectId)?.verifyCommand,
       agentCommand: agentDef?.command ?? 'claude',
       agentArgs: agentDef?.args ?? [],
+      agentSkipArgs: agentDef?.skip_permissions_args,
       // Sub-tasks are spawned by the coordinator in the main process, which has
       // no access to the settings store — hand it the env file up front.
       agentEnvFile: agentDef ? store.agentEnvFiles[agentDef.id] : undefined,

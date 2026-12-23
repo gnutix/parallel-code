@@ -9,6 +9,7 @@ import { errMessage } from '../lib/log';
 import {
   store,
   pickAndAddProject,
+  toggleNewTaskPanel,
   setActiveTask,
   reorderTaskVisually,
   getTaskDotStatus,
@@ -57,6 +58,7 @@ import { invoke } from '../lib/ipc';
 import { IPC } from '../../electron/ipc/channels';
 import type { ImportableWorktree } from '../ipc/types';
 import { prefersMotion } from '../lib/reducedMotion';
+import { withViewTransitionOffBoard } from '../store/project-pages';
 import { isTaskBackgrounded } from '../store/background-tasks';
 import { hasTrayEntry } from '../store/sidebar-attention';
 import { getCiGlyphState } from '../store/pr-checks-state';
@@ -260,7 +262,7 @@ function taskAttentionStyles(
       store.sidebarFocused && store.sidebarFocusedTaskId === taskId
         ? `1.5px solid var(--border-focus)`
         : offscreenAttention.hasAttention()
-          ? `1.5px solid color-mix(in srgb, ${offscreenAttention.color()} 38%, transparent)`
+          ? `1.5px solid var(--tint-border, color-mix(in srgb, ${offscreenAttention.color()} 38%, transparent))`
           : '1.5px solid transparent',
   };
 }
@@ -672,8 +674,8 @@ export function Sidebar() {
               <span
                 style={{
                   'font-size': sf(12),
-                  'text-transform': 'uppercase',
-                  'letter-spacing': '0.05em',
+                  'text-transform': 'var(--label-case, uppercase)',
+                  'letter-spacing': 'var(--label-tracking, 0.05em)',
                 }}
               >
                 Projects
@@ -784,12 +786,39 @@ export function Sidebar() {
           </div>
         </div>
 
-        <div style={{ height: '1px', background: theme.border }} />
+        <div class="sidebar-divider" style={{ height: '1px', background: theme.border }} />
 
-        <Show when={codeProjects().length === 0}>
+        {/* New task / Add project button */}
+        <Show
+          when={codeProjects().length > 0}
+          fallback={
+            <button
+              class="icon-btn sidebar-create-btn"
+              onClick={() => void addCodeProject()}
+              style={{
+                background: 'transparent',
+                border: `1px solid ${theme.border}`,
+                'border-radius': 'var(--radius-md)',
+                padding: '8px 14px',
+                color: theme.fgMuted,
+                cursor: 'pointer',
+                'font-size': sf(13),
+                'font-weight': '500',
+                display: 'flex',
+                'align-items': 'center',
+                'justify-content': 'center',
+                gap: '6px',
+                width: '100%',
+              }}
+            >
+              <FolderIcon size={14} />
+              Add project
+            </button>
+          }
+        >
           <button
             class="icon-btn sidebar-create-btn"
-            onClick={() => void addCodeProject()}
+            onClick={() => withViewTransitionOffBoard(() => toggleNewTaskPanel(true))}
             style={{
               background: 'transparent',
               border: `1px solid ${theme.border}`,
@@ -799,15 +828,15 @@ export function Sidebar() {
               cursor: 'pointer',
               'font-size': sf(13),
               'font-weight': '500',
-              display: 'flex',
+              display: 'none', // fork only: hidden, not removed, so that upstream's changes merge
               'align-items': 'center',
               'justify-content': 'center',
               gap: '6px',
               width: '100%',
             }}
           >
-            <FolderIcon size={14} />
-            Add project
+            <PlusLargeIcon size={14} />
+            New task
           </button>
         </Show>
 

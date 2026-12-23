@@ -17,6 +17,7 @@ import { formatRelativeAge } from '../lib/relativeAge';
 import { invoke } from '../lib/ipc';
 import { errMessage, warn } from '../lib/log';
 import { store } from './core';
+import { clearProjectChatDecision } from './project-chat-decision';
 import { applyTaskPlanEvent } from './task-plan';
 import { isKeepWarmPingInFlight, isKeepWarmTurnAt } from './keep-warm-flight';
 
@@ -156,6 +157,10 @@ function setHookStatus(
   if (event.event === 'Interrupt')
     suppressToolEventsUntil.set(event.agentId, event.at + INTERRUPT_SUPPRESS_MS);
   const pingTurn = isKeepWarmTurnAt(event.agentId, event.at);
+  // A new turn means Project chat got an answer, typed straight into its terminal included;
+  // a keep-warm ping answers nothing.
+  if (event.event === 'UserPromptSubmit' && !pingTurn)
+    clearProjectChatDecision(event.taskId, event.at);
   setStatus(event.agentId, {
     ...status,
     // Its "ok" is not what the agent last said to the user.
@@ -284,7 +289,7 @@ export function noteAgentPromptSent(agentId: string): void {
     setTimeout(() => {
       promptTimers.delete(agentId);
       if (statuses().get(agentId) !== sent) return;
-      setStatus(agentId, { ...previous, unread });
+      setStatus(agentId, { ...previous, unread: false });
     }, PROMPT_CONFIRM_MS),
   );
 }

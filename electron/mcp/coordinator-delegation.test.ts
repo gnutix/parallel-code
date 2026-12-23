@@ -81,7 +81,7 @@ beforeEach(() => {
     projectRoot: '/project',
     branchName: 'parent',
     worktreePath: '/parent',
-    spawnDefaults: { command: 'codex', args: [] },
+    spawnDefaults: { command: 'codex', args: [], skipArgs: [] },
     agentEnvFile: '/agent.env',
     automaticNotifications: false,
     maxConcurrentTasks: 1,
@@ -406,7 +406,7 @@ describe('ordinary delegation lifecycle', () => {
       projectRoot: '/project',
       branchName: 'parent',
       worktreePath: '/parent',
-      spawnDefaults: { command: 'codex', args: [] },
+      spawnDefaults: { command: 'codex', args: [], skipArgs: [] },
       automaticNotifications: false,
       maxConcurrentTasks: 2,
     });

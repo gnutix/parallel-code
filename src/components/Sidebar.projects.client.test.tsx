@@ -62,16 +62,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('offers Add project above the tasks only until there is a project, and never New task', () => {
-  const labels = () => [...host.querySelectorAll('button')].map((b) => b.textContent?.trim());
-  expect(labels()).not.toContain('New task');
-  expect(labels()).not.toContain('Add project');
-
-  setStore('projects', []);
-  expect(labels()).toContain('Add project');
-  expect(labels()).not.toContain('New task');
-});
-
 it("opens a code project's page on its threads on click", () => {
   row('web')?.click();
   expect(store.libraryProjectId).toBe('web');

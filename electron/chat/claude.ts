@@ -23,10 +23,12 @@ import { stripAnsi } from '../shared/prompt-detect.js';
 import { readContextUsage } from '../shared/agent-chat-types.js';
 import { parseTodoWriteInput } from '../shared/agent-plan.js';
 import {
+  callDetails,
   declinedNote,
   declineWithNote,
   describePermissionUpdates,
   describeToolCall,
+  leavesOutArguments,
   localCommandOutput,
   shellTurn,
   taskNotifications,
@@ -35,11 +37,14 @@ import {
 import { runShellCommand, type ShellRun } from './shell-command.js';
 import { appliedDiffs, proposedDiffs } from './claude-diffs.js';
 import {
-  PROJECT_CHAT_GUARD_MATCHER,
-  projectChatEditRefusal,
+  PROJECT_CHAT_CHAT_GUARD_MATCHER,
+  PROJECT_CHAT_TURN_BUDGET,
+  createProjectChatTurnBudget,
+  projectChatToolRefusal,
 } from '../agent-hooks/project-chat-guard.js';
 import { chatSettingSources, launchPermissionMode, settingsDefaultMode } from './settings-mode.js';
 import { isKanbanAgentTaskId } from '../shared/project-page-agents.js';
+import { PROJECT_CHAT_STYLE } from './project-chat-style.js';
 import { isServerCommand } from '../agent-hooks/server-command.js';
 import { lastPrintedPrUrl } from '../shared/printed-pr-url.js';
 import { chatStatePatch, type ChatStateMessage } from '../shared/chat-patch.js';
@@ -55,7 +60,7 @@ import {
   requestClaudeUsageReport,
   seedClaudeUsageReport,
 } from '../ipc/claude-usage.js';
-import { debug as logDebug, errMessage } from '../log.js';
+import { debug as logDebug, errMessage, info as logInfo } from '../log.js';
 
 type ClaudeSDK = Pick<
   typeof import('@anthropic-ai/claude-agent-sdk'),
@@ -161,15 +166,6 @@ const RELEASE_TIMEOUT_MS = 5000;
 /** The tool that starts a sub-agent; older Claude Code versions name it Task. */
 const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 
-/**
- * How Project chat writes. The user reads it for decisions, as the coordinator
- * chat in Claude Projects; the app lists its tasks beside it, and the tasks
- * hold the detail. Kept out of the MCP server instructions, which a client may
- * cut at 2048 characters and which every Project chat agent gets.
- */
-export const PROJECT_CHAT_STYLE =
-  'You are Project chat, the project’s coordinator. The user reads this conversation for decisions, so reply in one to three short sentences: what you started, decided or need from them. When you start a task, say in one line what it will do, such as "Starting on the seam line, checking every march." Leave out tool calls, file lists and steps; the app lists your tasks beside this chat with what each is doing. Start a task to investigate code rather than reading it yourself. Use more words only when the user asks for detail or a decision needs it.';
-
 /** The system prompt: Claude Code's own, with Project chat's style added for Project chat. */
 export function chatSystemPrompt(taskId: string | undefined) {
   return {
@@ -180,16 +176,20 @@ export function chatSystemPrompt(taskId: string | undefined) {
 }
 
 /**
- * Project chat's edit guard for the chat view. A PreToolUse hook, unlike canUseTool,
- * also runs for edits the permission mode approves without asking.
+ * Project chat's guard for the chat view: no code edits, no sub-agents, and only a few
+ * investigation calls a turn. A PreToolUse hook, unlike canUseTool, also runs for calls
+ * the permission mode approves without asking.
  */
 function projectChatGuardHooks(
   taskId: string | undefined,
   projectRoot: string,
+  budget: ReturnType<typeof createProjectChatTurnBudget>,
 ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
   const guard: HookCallbackMatcher['hooks'][number] = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const reason = projectChatEditRefusal(taskId, input.tool_input, projectRoot);
+    const reason =
+      projectChatToolRefusal(taskId, input.tool_name, input.tool_input, projectRoot) ??
+      budget.refusal(input.tool_name, input.tool_input);
     if (!reason) return {};
     return {
       hookSpecificOutput: {
@@ -199,7 +199,7 @@ function projectChatGuardHooks(
       },
     };
   };
-  return { PreToolUse: [{ matcher: PROJECT_CHAT_GUARD_MATCHER, hooks: [guard] }] };
+  return { PreToolUse: [{ matcher: PROJECT_CHAT_CHAT_GUARD_MATCHER, hooks: [guard] }] };
 }
 
 /** Owns one local Claude Code session. The SDK and binary own authentication and execution. */
@@ -265,12 +265,16 @@ export class ClaudeChat implements AgentChat {
   /** Resolves when the SDK's message stream ends — the only end-of-process
    *  signal available to `release`. */
   private reading?: Promise<void>;
+  /** Project chat's investigation calls this turn; each prompt starts a new turn. */
+  private turnBudget: ReturnType<typeof createProjectChatTurnBudget>;
 
   constructor(
     private sdk: ClaudeSDK | undefined,
     private opts: ChatStartOptions,
     private sendState: (state: ChatStateMessage) => void,
-  ) {}
+  ) {
+    this.turnBudget = createProjectChatTurnBudget(opts.taskId, opts.cwd);
+  }
 
   async start(): Promise<void> {
     try {
@@ -373,7 +377,7 @@ export class ClaudeChat implements AgentChat {
         permissionMode,
         ...(this.opts.skipPermissions ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool: this.canUseTool,
-        hooks: projectChatGuardHooks(this.opts.taskId, this.opts.cwd),
+        hooks: projectChatGuardHooks(this.opts.taskId, this.opts.cwd, this.turnBudget),
         // Diagnostics can include private tool arguments once a session is running.
         // Keep the launch output only, and never forward the rest to the UI or log.
         stderr: (line) => {
@@ -810,7 +814,15 @@ export class ClaudeChat implements AgentChat {
       if (this.isClosed()) return;
       const input = this.input;
       this.input = undefined;
-      if (input) yield input;
+      if (!input) continue;
+      const last = this.turnBudget.reset();
+      // How many investigation calls Project chat's turns take, to tune the budget by.
+      if (last.used || last.refused)
+        (last.refused ? logInfo : logDebug)('claude-chat', 'project chat turn budget', {
+          ...last,
+          budget: PROJECT_CHAT_TURN_BUDGET,
+        });
+      yield input;
     }
   }
   private async read(): Promise<void> {
@@ -983,6 +995,20 @@ export class ClaudeChat implements AgentChat {
       const suggestions =
         options.suppressAlwaysAllowRule === true ? undefined : options.suggestions;
       this.permissions.set(id, { input, suggestions, finish });
+      // The CLI writes this prompt for its own UI; only describe the call ourselves
+      // when it sent none. Its text may carry ANSI escapes, which say nothing here
+      // and can garble the sentence the user is deciding on.
+      const text = stripAnsi(
+        [
+          options.title || describeToolCall(tool, input),
+          options.description,
+          options.decisionReason,
+          options.blockedPath,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+      const diffs = proposedDiffs(tool, input);
       this.state.requests.push({
         id,
         since: Date.now(),
@@ -994,21 +1020,11 @@ export class ClaudeChat implements AgentChat {
         canAlwaysAllow: !questions && !!suggestions?.length,
         alwaysAllowNote: suggestions?.length ? describePermissionUpdates(suggestions) : undefined,
         action: options.displayName,
-        // The CLI writes this prompt for its own UI; only describe the call ourselves
-        // when it sent none. Its text may carry ANSI escapes, which say nothing here
-        // and can garble the sentence the user is deciding on.
-        text: stripAnsi(
-          [
-            options.title || describeToolCall(tool, input),
-            options.description,
-            options.decisionReason,
-            options.blockedPath,
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        ),
-        details: `${tool}\n${JSON.stringify(input, null, 2)}`,
-        diffs: proposedDiffs(tool, input),
+        text,
+        details: callDetails(tool, input),
+        partial:
+          (!questions && leavesOutArguments(tool, input, { text, diff: !!diffs })) || undefined,
+        diffs,
         // A sub-agent's calls are not in the transcript; the call that started it is.
         callId: this.subagentCalls.get(options.toolUseID) ?? options.toolUseID,
       });

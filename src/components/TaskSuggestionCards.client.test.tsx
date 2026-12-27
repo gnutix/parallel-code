@@ -2,19 +2,19 @@ import { render } from 'solid-js/web';
 import { reconcile } from 'solid-js/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setStore, store } from '../store/core';
+import { popDialog, pushDialog } from '../lib/dialog-stack';
 import { openThread } from '../store/agent-threads';
+import { noteTaskMerged } from '../store/task-done';
 import { showNotification } from '../store/notification';
 import { holdTaskSuggestion, startTaskSuggestion } from '../store/task-suggestions';
 import type { Agent, Project, Task } from '../store/types';
+import { toggleVisualizations } from '../store/visualizations';
 import type { TaskSuggestion } from '../../electron/shared/task-suggestion';
 import { TaskProposalCards, TaskSuggestionCards } from './TaskSuggestionCards';
 
 vi.mock('../lib/ipc', () => ({ invoke: vi.fn(() => Promise.resolve([])), fireAndForget: vi.fn() }));
 vi.mock('../store/persistence', () => ({ saveState: vi.fn(() => Promise.resolve()) }));
-vi.mock('../store/notification', () => ({
-  showNotification: vi.fn(),
-  NOTIFICATION_ERROR_MS: 10_000,
-}));
+vi.mock('../store/notification', () => ({ showNotification: vi.fn() }));
 vi.mock('../store/navigation', () => ({ toggleNewTaskPanel: vi.fn() }));
 vi.mock('../store/agent-threads', () => ({ openThread: vi.fn() }));
 vi.mock('../store/task-suggestions', async (importOriginal) => ({
@@ -97,8 +97,17 @@ it('starts a suggestion and offers to open the new task in a notice', async () =
   await vi.waitFor(() => expect(showNotification).toHaveBeenCalled());
   const [message, opts] = vi.mocked(showNotification).mock.calls[0];
   expect(message).toBe('Started “Fix stale README badge”');
+  // The notice lies over a dialog and the Visualizations view, which would cover the task.
+  const closeSettings = vi.fn(() => popDialog('settings'));
+  pushDialog('settings', undefined, false, () => (closeSettings(), true));
+  toggleVisualizations(true);
   opts?.action?.run();
   expect(openThread).toHaveBeenCalledWith('task-2');
+  expect(closeSettings).toHaveBeenCalled();
+  expect(store.showVisualizations).toBe(false);
+  expect(opts?.action?.available?.()).toBe(true);
+  setStore('tasks', 'task-2', undefined as unknown as Task);
+  expect(opts?.action?.available?.()).toBe(false);
   // The card leaves without a lingering receipt that would later shift the terminal.
   expect(document.querySelector('section')).toBeNull();
 });
@@ -215,4 +224,37 @@ it('names the other project a proposal starts in on its card', () => {
   );
   disposeCards();
   setStore('projects', []);
+});
+
+it('sets a suggestion to start when its task is done, and back', () => {
+  expect(button('Start when done').getAttribute('aria-pressed')).toBe('false');
+  button('Start when done').click();
+  expect(store.tasks['task-1'].taskSuggestions?.[0].startWhenDone).toBe(true);
+  expect(button('Start when done').getAttribute('aria-pressed')).toBe('true');
+  expect(document.querySelector('.task-suggestion-label')?.textContent).toBe(
+    'Suggested task · starts when this task is merged or closed',
+  );
+  button('Start when done').click();
+  expect(store.tasks['task-1'].taskSuggestions?.[0].startWhenDone).toBeUndefined();
+});
+
+it('offers no start when done on a sub-task or for a Project chat proposal', () => {
+  setStore('tasks', 'task-1', 'coordinatedBy', 'parent');
+  expect(() => button('Start when done')).toThrow();
+  dispose?.();
+  const host = document.createElement('div');
+  document.body.append(host);
+  setStore('tasks', 'task-1', 'taskSuggestions', 0, 'requestId', 'r1');
+  dispose = render(() => <TaskProposalCards creatorTaskId="task-1" />, host);
+  expect(button('Start task')).toBeTruthy();
+  expect(() => button('Start when done')).toThrow();
+});
+
+it('no longer offers it once the task is merged', () => {
+  // An id of its own: a merge is remembered for as long as the app runs.
+  setStore('tasks', 'task-1', 'id', 'merged-1');
+  expect(button('Start when done').disabled).toBe(false);
+  noteTaskMerged('merged-1');
+  expect(button('Start when done').disabled).toBe(true);
+  expect(button('Start task').disabled).toBe(false);
 });

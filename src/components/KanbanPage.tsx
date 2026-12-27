@@ -48,7 +48,7 @@ import { store } from '../store/core';
 import { registerFocusFn, triggerFocus, unregisterFocusFn } from '../store/focused-panel';
 import { closeBoardSidePanel } from '../store/project-pages';
 import { projectChatOpenOnPlan, setProjectChatClosed } from '../store/project-chat';
-import { projectChatWaitingCount } from '../store/project-chat-send';
+import { createWaitingThreads, needYouLabel } from '../store/waiting-threads';
 import { shortcutHint } from '../store/keybindings';
 import {
   prefillKanbanClusterPrompt,
@@ -186,13 +186,7 @@ function KanbanLayout(props: { project: Project }) {
     minSize: 280,
     defaultSize: 420,
     resizeLabel: 'Resize Project chat pane',
-    content: () => (
-      <ProjectChatPane
-        project={props.project}
-        agentPane={pane}
-        hint="Works in the project checkout: plans cards in KANBAN.md, starts tasks and checks on them."
-      />
-    ),
+    content: () => <ProjectChatPane project={props.project} agentPane={pane} />,
   };
   return (
     <div class="github-page-shell plan-board-shell" ref={shell} onKeyDown={onKeyDown}>
@@ -324,7 +318,8 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
   );
   const [showHelp, setShowHelp] = createSignal(false);
   const [showPicker, setShowPicker] = createSignal(false);
-  const chatWaiting = () => projectChatWaitingCount(projectId);
+  // Open, the chat's own header says it.
+  const threads = createWaitingThreads(() => (props.agentPane.open() ? null : projectId));
   const [announcement, setAnnouncement] = createSignal('');
   const board = createMemo(() => {
     const value = text();
@@ -506,6 +501,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
               applied
                 ? 'Not saved: the card or column was changed or removed elsewhere'
                 : 'Not saved: KANBAN.md no longer exists',
+              { tone: 'error' },
             );
             return false;
           }
@@ -514,7 +510,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
         },
         (err: unknown) => {
           settleSaveState('error');
-          showNotification(`Could not save KANBAN.md: ${errMessage(err)}`);
+          showNotification(`Could not save KANBAN.md: ${errMessage(err)}`, { tone: 'error' });
           return false;
         },
       );
@@ -561,7 +557,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
     if (!offer) return;
     section?.focus({ preventScroll: true });
     if (!change(offer.restore)) {
-      showNotification("Can't undo: the board changed since");
+      showNotification("Can't undo: the board changed since", { tone: 'error' });
       return;
     }
     announce('Undone');
@@ -1051,7 +1047,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
   function createBoard(): Promise<void> {
     return writeKanbanFile(root, DEFAULT_KANBAN_MARKDOWN, null).then(
       reloadQuietly,
-      (err: unknown) => showNotification(errMessage(err)),
+      (err: unknown) => showNotification(errMessage(err), { tone: 'error' }),
     );
   }
 
@@ -1157,13 +1153,13 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
           >
             <SparkleIcon /> Project chat
           </button>
-          {/* Reserved slot, hidden at zero: what waits comes and goes without moving the row. */}
+          {/* Reserved slot, hidden at zero: it comes and goes without moving the row. */}
           <small
-            class="kanban-chat-waiting"
-            style={{ visibility: chatWaiting() ? 'visible' : 'hidden' }}
-            title="Task reports, scheduled prompts or your own messages waiting above Project chat's prompt box"
+            class="kanban-chat-needs"
+            style={{ visibility: threads.needYou() ? 'visible' : 'hidden' }}
+            title="What waits for you in Project chat’s Open tasks list"
           >
-            {chatWaiting()} waiting
+            {needYouLabel(threads.needYou())}
           </small>
           {/* Reserved slot: the save state comes and goes without moving the row. */}
           <small class="kanban-save-state" classList={{ error: saveState() === 'error' }}>
@@ -1182,7 +1178,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
               title="Show only cards whose task needs input or failed"
               onClick={() => setNeedsYou(!needsYou())}
             >
-              Needs you {summary().attention}
+              Waiting cards {summary().attention}
             </button>
           </Show>
           <MoreMenu
@@ -1212,7 +1208,7 @@ function KanbanBoardView(props: { project: Project; agentPane: AgentPaneState; c
                   void openFileInEditor(root, 'KANBAN.md', {
                     line: 1,
                     editorCommand: store.editorCommand,
-                  }).catch((err: unknown) => showNotification(errMessage(err))),
+                  }).catch((err: unknown) => showNotification(errMessage(err), { tone: 'error' })),
               },
               { label: 'Reload', title: 'Reload KANBAN.md', run: () => void reload() },
               {

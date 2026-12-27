@@ -3,7 +3,7 @@
 // Kept apart from the snapshot code, which reads task state, so that project
 // code can use it without an import cycle.
 
-import { createSignal } from 'solid-js';
+import { batch, createSignal } from 'solid-js';
 import { IPC } from '../../electron/ipc/channels';
 import { invoke } from '../lib/ipc';
 import { errMessage, warn as logWarn } from '../lib/log';
@@ -18,10 +18,41 @@ export function bumpLibraryRevision(): void {
 }
 
 export type LibraryView = 'threads' | 'overview' | 'tasks' | 'memory' | 'schedules';
-// Which part of the page shows: the tasks Project chat follows, the project
+// Which part of the page shows: the project's open tasks, the project
 // overview, finished tasks, the project memory or its schedules.
-const [libraryView, setLibraryView] = createSignal<LibraryView>('tasks');
-export { libraryView, setLibraryView };
+const [libraryView, setView] = createSignal<LibraryView>('tasks');
+export { libraryView };
+
+// A window too narrow for the page beside its Project chat shows one of the two, with the
+// chat as one more tab.
+const [chatIsTab, setChatIsTab] = createSignal(false);
+const [chatChosen, setChatChosen] = createSignal(false);
+export { chatIsTab, setChatIsTab };
+
+/** Whether the narrow page shows Project chat in place of its views. */
+export const chatTabShown = (): boolean => chatIsTab() && chatChosen();
+
+// Unknown until the page is laid out.
+let roomForChat: boolean | undefined;
+
+/** The page reports whether the chat fits beside it, or undefined once it closes. */
+export function setRoomForChat(room: boolean | undefined): void {
+  roomForChat = room;
+  // Beside the page no tab was chosen, so a window that narrows later keeps the page's view.
+  if (room) setChatChosen(false);
+}
+
+/** Brings Project chat to the front where it is a tab; beside the page it already shows. */
+export function showChatTab(): void {
+  if (!roomForChat) setChatChosen(true);
+}
+
+export function setLibraryView(view: LibraryView): void {
+  batch(() => {
+    setView(view);
+    setChatChosen(false);
+  });
+}
 
 // The finished task the Library shows; null shows the newest. Kept here so the
 // overview can open a particular one.

@@ -22,14 +22,11 @@ import { importWorktreeForAgent } from './agent-import-worktree';
 import { newTaskGitDefaults } from './task-git-defaults';
 import { changeTaskSuggestions } from './task-suggestions';
 import {
-  answerFromProposals,
   answerTaskProposalRequest,
-  assertPlanCard,
+  createForProjectChat,
   createTaskForAgent,
-  newTaskPrompt,
 } from './task-proposals';
 import { projectChatMergeImpact } from './project-chat-merge-impact';
-import { newTaskAgentDef } from './project-chat-models';
 import { sendToProjectChatFromPhone } from './project-chat-send';
 import { offerVisualization } from './visualization-offers';
 import { requestFinish } from './finish-requests';
@@ -45,6 +42,8 @@ import {
   sendPrompt,
   updateTaskNotes,
 } from './tasks';
+import { readCloseLosses } from './task-close-losses';
+import { closeStartsNotice } from './task-suggestions';
 import { armSpCompletion } from './superProductivity';
 import { cloudHandoffForMobile, startCloudHandoffFromMobile } from './claude-cloud';
 import { getVerifyCommand } from './verification';
@@ -62,12 +61,7 @@ import { IPC } from '../../electron/ipc/channels';
 import { isKanbanAgentTaskId } from '../../electron/shared/project-page-agents';
 import { resolveSkipPermissionsArgs } from '../../electron/shared/skip-permissions';
 import { reviewerWithModel } from '../lib/agent-handoff';
-import {
-  agentEffortChoices,
-  agentModelChoices,
-  codexModelList,
-  requestedModelChoice,
-} from '../lib/agent-model-choices';
+import { agentEffortChoices, agentModelChoices, codexModelList } from '../lib/agent-model-choices';
 import { effortInArgs, modelInArgs, modelProvider } from '../lib/agent-args';
 import type { AgentDef, MergeStatus, MergeTargetChanges, WorktreeStatus } from '../ipc/types';
 import type { Task } from './types';
@@ -78,6 +72,7 @@ import type {
 import type {
   RemoteAgentChoice,
   RemoteCloseResult,
+  RemoteMergeResult,
   RemoteTaskDiff,
 } from '../../electron/remote/protocol';
 
@@ -256,7 +251,7 @@ async function handleCreateTask(req: CreateTaskRequest): Promise<void> {
 
 /**
  * A top-level task an agent asked for: the creator's agent and sandbox, no parent, in the
- * creator's project or another the user allowed.
+ * creator's project or another the user allowed. Project chat's may wait instead.
  */
 async function handleCreateIndependentTask(req: CreateIndependentTaskRequest): Promise<void> {
   try {
@@ -271,26 +266,16 @@ async function handleCreateIndependentTask(req: CreateIndependentTaskRequest): P
         taskId,
       });
     };
-    const answer = isKanbanAgentTaskId(creator.id)
-      ? await answerFromProposals(proposedWork({ ...req }), launchGuard)
-      : undefined;
-    if (answer) {
-      reply(req.reqId, true, answer);
+    if (isKanbanAgentTaskId(creator.id)) {
+      reply(req.reqId, true, await createForProjectChat(proposedWork({ ...req }), launchGuard));
       return;
     }
-    const prompt = newTaskPrompt(req);
-    if (typeof req.card === 'string') await assertPlanCard(creator.projectId, req.card);
-    const model = await requestedModelChoice(newTaskAgentDef(creator), req);
+    const { name, prompt, projectId } = req;
+    if (typeof prompt !== 'string') throw new Error('prompt must be a string');
     const taskId = await createTaskForAgent(
       creator,
-      {
-        name: req.name,
-        prompt,
-        ...(typeof req.card === 'string' && { card: req.card }),
-        ...(typeof req.projectId === 'string' && { projectId: req.projectId }),
-        ...(model && { model }),
-      },
-      launchGuard,
+      { name, prompt, ...(typeof projectId === 'string' && { projectId }) },
+      { launchGuard },
     );
     reply(req.reqId, true, { taskId });
   } catch (err) {
@@ -370,27 +355,11 @@ function handleGetNotes(req: GetNotesRequest): void {
   reply(req.reqId, true, { notes: store.tasks[req.taskId].notes ?? '' });
 }
 
-/** What closing would lose, worded like the desktop Close task dialog. */
+/** What the desktop Close task dialog warns about. */
 async function closeTaskWarnings(task: Task): Promise<string[]> {
-  const warnings: string[] = [];
   const coordinatorWarning = getCoordinatorCloseWarning(task.id);
-  if (coordinatorWarning) warnings.push(coordinatorWarning);
-  if (task.gitIsolation === 'worktree' && !task.externalWorktree) {
-    // The same check as the desktop dialog: untracked files a repo hides from `git status`
-    // and merge commits outside the diff base are lost too.
-    const status = await invoke<WorktreeStatus>(IPC.GetWorktreeStatus, {
-      worktreePath: task.worktreePath,
-      baseBranch: task.baseBranch,
-      forTaskClose: true,
-    });
-    if (status.has_uncommitted_changes)
-      warnings.push('There are uncommitted changes that will be permanently lost.');
-    if (status.has_commits_ahead ?? status.has_committed_changes)
-      warnings.push(
-        `This branch has commits outside the history of ${status.base_branch ?? 'its base branch'}.`,
-      );
-  }
-  return warnings;
+  const losses = await readCloseLosses(task);
+  return [coordinatorWarning, ...losses, closeStartsNotice(task)].flatMap((w) => w ?? []);
 }
 
 async function handleCloseTask(req: CloseTaskRequest): Promise<void> {
@@ -588,7 +557,7 @@ async function handleMergeTask(req: MergeTaskRequest): Promise<void> {
   // Read before merging: cleanup removes the task from the store.
   const { projectId, branchName } = store.tasks[req.taskId];
   try {
-    await mergeTask(req.taskId, {
+    const kept = await mergeTask(req.taskId, {
       squash: req.squash === true,
       // Cleanup is opt-in and defaults off: a phone tap should not delete a
       // worktree and branch the way the desktop checkbox explicitly allows.
@@ -597,7 +566,7 @@ async function handleMergeTask(req: MergeTaskRequest): Promise<void> {
       allowDirtyTarget: req.setAside === true,
     });
     void advanceKanbanCard(projectId, branchName, 'done');
-    reply(req.reqId, true, { ok: true });
+    reply(req.reqId, true, { kept } satisfies RemoteMergeResult);
   } catch (err) {
     reply(req.reqId, false, undefined, errMessage(err));
   }

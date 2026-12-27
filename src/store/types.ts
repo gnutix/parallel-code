@@ -145,6 +145,8 @@ export interface Project {
   /** Plain prefix ("task") or full pattern with {name}, {date}, {id}; default "task". */
   branchPrefix?: string;
   deleteBranchOnClose?: boolean; // default true if unset
+  /** Branches kept from closed tasks that held code from outside (see `holdsForeignCode`). */
+  foreignBranches?: string[];
   /**
    * Merging a task also closes it; default true if unset. Where deleteBranchOnClose is off,
    * a PR merge closes the task and keeps the branch, but a local merge leaves the task open.
@@ -207,6 +209,10 @@ export interface Project {
   extraFolders?: string[];
   isGitRepo?: boolean; // undefined treated as true for backward compat
   tasksCollapsed?: boolean; // sidebar task group, defaults to expanded
+  /** The sidebar shows the project's snoozed and minimized tasks; folded into one row by default. */
+  restingTasksShown?: boolean;
+  /** Listed first in the sidebar, the tiles and the command palette. Only `true` is stored. */
+  favorite?: boolean;
   /** Document workspaces (experimental): a project whose surface is one
    *  rendered document rather than task terminals. Undefined means 'code'. */
   kind?: ProjectKind;
@@ -347,6 +353,8 @@ export interface Agent {
   /** The session generation that `/remote-control` was sent to; a restart ends Remote Control. */
   remoteControlGeneration?: number;
   spawnDelayMs?: number;
+  /** False while the next launch must replace a process that may still run (see
+   *  markAgentLaunched); otherwise a mount attaches to the agent's live session. */
   attachExisting?: boolean;
 }
 
@@ -434,10 +442,16 @@ export interface Task {
    *  task; persisted so a restart doesn't hide that the branch changed. */
   branchAdoptedFrom?: string;
   externalWorktree?: boolean;
+  /** The user merged it with "Close task after merge" off, so it never closes by itself. */
+  keptAfterMerge?: boolean;
   skipPermissions?: boolean;
   /** The project's extra folders this task's agents may also edit, copied
    *  when the task was created. Never set for a Docker task. */
   extraFolders?: string[];
+  /** Who answers what this task's Codex asks: its automatic review, or the user once that was
+   *  unticked (`false`); unset, the user's own Codex settings decide. Project chat's choice,
+   *  for itself and the tasks it starts; other agents ignore it. */
+  codexAutoReview?: boolean;
   dockerMode?: boolean;
   dockerSource?: DockerSource;
   dockerImage?: string;
@@ -452,6 +466,10 @@ export interface Task {
    *  go on under this one without Claude Code asking again. */
   claudeAccountMoved?: boolean;
   githubUrl?: string;
+  /** Imported, or made as a sub-task or from the branch of one that holds code
+   *  from outside (see `holdsForeignCode`), so its worktree does too. Kept once
+   *  that one is gone. */
+  foreignCode?: boolean;
   prUrl?: string;
   /** claude.ai session the latest cloud handoff started, read from its terminal.
    *  Persisted: it is the only way back to that session after a restart. */
@@ -651,9 +669,11 @@ export interface PersistedTask {
   gitIsolation: GitIsolationMode;
   baseBranch?: string;
   externalWorktree?: boolean;
+  keptAfterMerge?: boolean;
   skipPermissions?: boolean;
   /** Validated on load. */
   extraFolders?: string[];
+  codexAutoReview?: unknown;
   dockerMode?: boolean;
   dockerSource?: DockerSource;
   dockerImage?: string;
@@ -662,6 +682,7 @@ export interface PersistedTask {
   claudeAccount?: unknown;
   claudeAccountMoved?: boolean;
   githubUrl?: string;
+  foreignCode?: boolean;
   prUrl?: string;
   /** Validated on load. */
   cloudSessionId?: unknown;
@@ -804,6 +825,7 @@ export interface PersistedState {
   terminals?: Record<string, PersistedTerminal>;
   activeTaskId: string | null;
   sidebarVisible: boolean;
+  sidebarInNarrowWindow?: boolean;
   panelUserSize?: Record<string, number>;
   /** Marks that panelUserSize has been migrated past v1-style flex-weight
    *  values. Absent = pre-v2 data, wipe task:* entries on load. */
@@ -837,15 +859,16 @@ export interface PersistedState {
   /** Set once the Links card was added; a user who removes it keeps it removed. */
   linksCardAdded?: boolean;
   reviewGuidance?: string;
-  showSidebarTips?: boolean;
   showSidebarProgress?: boolean;
   showUsageAsUsed?: boolean;
   sidebarNeedsInputFirst?: boolean;
-  projectsCollapsed?: boolean;
-  workspaceToolsCollapsed?: boolean;
+  documentsCollapsed?: boolean;
+  sidebarHidesIdleProjects?: boolean;
   desktopNotificationsEnabled?: boolean;
   keepCommitTimes?: boolean;
   inactiveColumnOpacity?: number;
+  /** Set once a saved 60%, the former default, was raised; a user who picks 60% again keeps it. */
+  inactiveColumnOpacityRaised?: boolean;
   editorCommand?: string;
   dockerImage?: string;
   shareDockerAgentAuth?: boolean;
@@ -868,6 +891,8 @@ export interface PersistedState {
   visualizations?: VizPage[];
   activeVisualizationId?: string;
   focusMode?: boolean;
+  /** Saved only once chosen, on or off, so a later default reaches just those who never chose. */
+  tilesEnabled?: boolean;
   boardView?: boolean;
   boardSidePanelLeft?: boolean;
   verboseLogging?: boolean;
@@ -998,7 +1023,11 @@ export interface AppStore {
   agentEnvFiles: Record<string, string>;
   showNewTaskPanel: boolean;
   newTaskPanelFocused: boolean;
+  /** The user's choice for a window wide enough for the sidebar. */
   sidebarVisible: boolean;
+  /** Their choice in a window too narrow for it, which hides it until they open it there.
+   *  Off again once the window is wide. */
+  sidebarInNarrowWindow: boolean;
   /** User-dragged sizes keyed by `${persistKey}:${childId}`. Presence of an
    *  entry means that panel is pinned; absence means it's content-sized or
    *  flex-absorbing. */
@@ -1022,8 +1051,9 @@ export interface AppStore {
   notification: string | null;
   /** The notice describes ongoing work (see showProgressNotification). */
   notificationBusy: boolean;
-  /** A success notice confirms finished work with a check, e.g. a merge. */
-  notificationTone: 'success' | null;
+  /** A success notice confirms finished work with a check, e.g. a merge; an error says
+   *  that something failed or got stuck. */
+  notificationTone: 'success' | 'error' | null;
   completedTaskDate: string;
   completedTaskCount: number;
   countedMergedPrs: string[];
@@ -1062,17 +1092,16 @@ export interface AppStore {
   cardsOfferPending: boolean;
   /** The user's own notes for the task reviewer, added to its instructions. */
   reviewGuidance: string;
-  showSidebarTips: boolean;
   showSidebarProgress: boolean;
   showUsageAsUsed: boolean;
   /** Pin tasks that are waiting on an answer to the top of the sidebar task
    *  list, newest question first. */
   sidebarNeedsInputFirst: boolean;
+  /** Leave projects with no task and no Project chat out of the sidebar. */
+  sidebarHidesIdleProjects: boolean;
   /** Session-only project filter for task navigation and panels. */
   taskProjectFilter: string | null;
-  projectsCollapsed: boolean;
-  /** Folds the tools under the sidebar's Workspace heading. */
-  workspaceToolsCollapsed: boolean;
+  documentsCollapsed: boolean;
   desktopNotificationsEnabled: boolean;
   /** Merging a task, or updating it from its base, keeps its commits' own times. */
   keepCommitTimes: boolean;
@@ -1167,9 +1196,13 @@ export interface AppStore {
   superProductivityMinFocusMs: number;
   /** Ideas waiting in the board's Ideas lane, newest first. */
   taskIdeas: TaskIdea[];
-  /** The project the last idea went to; the add-idea dialog starts there. */
+  /** The project the last idea went to; the add-idea dialog starts there while no project is on screen. */
   lastIdeaProjectId: string | null;
   focusMode: boolean;
+  /** Whether tasks can be shown side by side; when false, focusMode stays on. */
+  tilesEnabled: boolean;
+  /** Whether the user set tilesEnabled, rather than it being the default. */
+  tilesChosen: boolean;
   /** The all-tasks board covers the workspace; focusMode is kept for when it closes. */
   boardView: boolean;
   /** The board's side panel sits left of the board rather than right. */

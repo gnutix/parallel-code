@@ -75,6 +75,10 @@ const { mockExecFileSync, mockExecFile, mockChildProcessSpawn, mockPtySpawn, moc
     return { mockExecFileSync, mockExecFile, mockChildProcessSpawn, mockPtySpawn, mockLogDebug };
   });
 
+const { mockChatRoots } = vi.hoisted(() => ({
+  mockChatRoots: vi.fn((): { agentId: string; pid: number }[] => []),
+}));
+
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process');
   return {
@@ -89,9 +93,20 @@ vi.mock('node-pty', () => ({
   spawn: mockPtySpawn,
 }));
 
+// The pids of the mock are made up: lowering one would lower a process of the user's.
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  setPriority: vi.fn(),
+}));
+
 vi.mock('../log.js', () => ({
   debug: mockLogDebug,
   warn: vi.fn(),
+}));
+
+vi.mock('../chat/sessions.js', async (original) => ({
+  ...(await original<typeof import('../chat/sessions.js')>()),
+  getChatProcessRoots: mockChatRoots,
 }));
 
 import {
@@ -124,6 +139,7 @@ import {
   scrollAgent,
   spawnAgent,
   setAgentHookRuntime,
+  stopAgents,
   subscribeToAgent,
   subscribeToAgentRendered,
   validateCommand,
@@ -131,11 +147,12 @@ import {
   writeAgentPrompt,
   writeDocumentPrompt,
   getAgentInputBlocker,
+  userMayHaveStopped,
 } from './pty.js';
 import { startAgentHookServer } from '../agent-hooks/server.js';
 import { setProjectAgentEnv } from './project-env.js';
 import { resetClaudeAccountChoices, setTaskClaudeAccount } from './claude-account-choice.js';
-import { taskCpuLimit } from '../task-cpu/controller.js';
+import { taskResources } from '../task-resources/controller.js';
 import { forgetSandboxedWorktree, sandboxedWorktreeOf } from './sandboxed-worktrees.js';
 
 let tempPaths: string[] = [];
@@ -394,26 +411,42 @@ describe('spawnAgent Claude account', () => {
   });
 });
 
-describe('spawnAgent task CPU limit', () => {
-  it('uses the native launcher and releases the PTY process on exit', async () => {
+describe('spawnAgent task group', () => {
+  it("holds the agent's process until it exits", async () => {
     const release = vi.fn();
-    const track = vi.spyOn(taskCpuLimit, 'track').mockReturnValue(release);
-    const launch = { command: '/cpu-wrapper', args: ['claude', '--print', 'hello'] };
-    vi.spyOn(taskCpuLimit, 'command').mockReturnValue(launch);
+    const track = vi.spyOn(taskResources, 'track').mockReturnValue(release);
     await spawnAgent(createMockNotify(), buildSpawnArgs({ dockerMode: false }));
-    expect(getLastSpawnCall()).toMatchObject(launch);
     const proc = mockPtySpawn.mock.results[0].value as ReturnType<typeof mockPtySpawn>;
-    expect(track).toHaveBeenCalledExactlyOnceWith(proc.pid);
+    expect(track).toHaveBeenCalledExactlyOnceWith(proc.pid, 'task-1', false);
     proc.emitExit({ exitCode: 0, signal: undefined });
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('keeps the Docker CLI outside the native task budget', async () => {
-    const wrap = vi.spyOn(taskCpuLimit, 'command');
-    const track = vi.spyOn(taskCpuLimit, 'track');
+  it('leaves out the Docker CLI, whose container has limits of its own', async () => {
+    const track = vi.spyOn(taskResources, 'track');
     await spawnAgent(createMockNotify(), buildSpawnArgs({ dockerMode: true }));
-    expect(wrap).not.toHaveBeenCalled();
     expect(track).not.toHaveBeenCalled();
+  });
+
+  it('starts a setup script under nice on macOS, as its shell can fork at once', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const track = vi.spyOn(taskResources, 'track');
+      const script = { command: '/bin/sh', args: ['-e', '-c', 'npm ci'], isShell: true };
+      await spawnAgent(createMockNotify(), buildSpawnArgs({ ...script, dockerMode: false }));
+      expect(getLastSpawnCall()).toMatchObject({
+        command: '/usr/bin/nice',
+        args: ['-n', '10', '/bin/sh', '-e', '-c', 'npm ci'],
+      });
+      expect(track).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 'task-1', true);
+
+      await spawnAgent(createMockNotify(), buildSpawnArgs({ dockerMode: false }));
+      expect(getLastSpawnCall().command).toBe('claude');
+      expect(track).toHaveBeenLastCalledWith(expect.any(Number), 'task-1', false);
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
   });
 });
 
@@ -538,30 +571,21 @@ describe('spawnAgent docker mode', () => {
     expect(logged).not.toContain('split-secret');
   });
 
-  it.each([false, true])(
-    'redacts shell commands in spawn logs with a CPU wrapper: %s',
-    async (wrapped) => {
-      if (wrapped) {
-        vi.spyOn(taskCpuLimit, 'command').mockImplementation((command, args) => ({
-          command: '/app/mac-helper',
-          args: ['exec', '/temporary-gate', command, ...args],
-        }));
-      }
-      await spawnAgent(
-        createMockNotify(),
-        buildSpawnArgs({
-          command: '/bin/sh',
-          args: ['-c', 'codex exec "prompt containing private context"'],
-          dockerMode: false,
-        }),
-      );
+  it('redacts shell commands in spawn logs', async () => {
+    await spawnAgent(
+      createMockNotify(),
+      buildSpawnArgs({
+        command: '/bin/sh',
+        args: ['-c', 'codex exec "prompt containing private context"'],
+        dockerMode: false,
+      }),
+    );
 
-      const ctx = getSpawnCommandLogCtx();
+    const ctx = getSpawnCommandLogCtx();
 
-      expect(ctx.command).toBe('/bin/sh');
-      expect(ctx.args).toEqual(['-c', '<redacted>']);
-    },
-  );
+    expect(ctx.command).toBe('/bin/sh');
+    expect(ctx.args).toEqual(['-c', '<redacted>']);
+  });
 
   it('redacts a setup script run inside Docker, whose -e is not a docker flag', async () => {
     await spawnAgent(
@@ -1160,7 +1184,11 @@ describe('PTY hook launch ownership', () => {
   it('waits for a visible Codex approval while hooks also report automatic reviews', async () => {
     const agentId = 'codex-auto-review';
     const dir = makeTempHome([]);
-    const server = await startAgentHookServer({ dir, onEvent: observeAgentHook });
+    const server = await startAgentHookServer({
+      dir,
+      onEvent: observeAgentHook,
+      userStopped: () => true,
+    });
     try {
       hookCodex(() => Promise.resolve(['-c', 'hooks.Stop=[]']));
       await spawnAgent(createMockNotify(), codexSpawnArgs(agentId, []));
@@ -1873,6 +1901,32 @@ describe('peer prompt delivery', () => {
     },
   );
 
+  it('tells a stop by the user from the prompt that began the turn', async () => {
+    const { args } = await launch();
+    const stopped = (turnStart: number) => userMayHaveStopped(args.agentId, turnStart);
+    writeToAgent(args.agentId, 'Fix it');
+    writeToAgent(args.agentId, '\r');
+    await vi.advanceTimersByTimeAsync(100);
+    const turnStart = Date.now();
+    await vi.advanceTimersByTimeAsync(100);
+    // A focus report is the terminal's own.
+    writeToAgent(args.agentId, '\x1b[I');
+    expect(stopped(turnStart)).toBe(false);
+    // Any key may have been a "No" to a question, which ends the turn as well.
+    writeToAgent(args.agentId, '3');
+    expect(stopped(turnStart)).toBe(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stopped(turnStart)).toBe(false);
+  });
+
+  it('counts an Esc pressed before the turn was reported', async () => {
+    const { args } = await launch();
+    writeToAgent(args.agentId, '\r');
+    writeToAgent(args.agentId, '\x1b');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(userMayHaveStopped(args.agentId, Date.now())).toBe(true);
+  });
+
   it.each(['\x1b[A', '\x1bOB', '\x1b[1;2A', '\x1b[97u', 'x'])(
     'keeps holding delivery after draft-creating input %j',
     async (key) => {
@@ -2497,6 +2551,83 @@ describe('killAgent — Docker container lifecycle', () => {
       (c) => c[0] === 'docker' && Array.isArray(c[1]) && (c[1] as string[])[0] === 'stop',
     );
     expect(stopCall).toBeUndefined();
+  });
+});
+
+describe('stopAgents', () => {
+  /** Whether stopping `ids` has finished, asked again after each step of a test. */
+  function stopping(...ids: string[]): () => Promise<boolean> {
+    let done = false;
+    void stopAgents(ids).then(() => (done = true));
+    return async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      return done;
+    };
+  }
+  async function agentThatLingers(dockerMode = false) {
+    const agentId = nextAgentId();
+    await spawnAgent(createMockNotify(), buildSpawnArgs({ agentId, dockerMode }));
+    const proc = mockPtySpawn.mock.results.slice(-1)[0]?.value as ReturnType<typeof mockPtySpawn>;
+    proc.kill.mockImplementation(() => {});
+    return { agentId, proc, exit: () => proc.emitExit({ exitCode: 0, signal: 15 }) };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it('resolves once every agent has ended, not when it was told to', async () => {
+    const first = await agentThatLingers();
+    const second = await agentThatLingers();
+    vi.useFakeTimers();
+    const stopped = stopping(first.agentId, 'never-ran', second.agentId);
+    expect(first.proc.kill).toHaveBeenCalledOnce();
+    expect(second.proc.kill).toHaveBeenCalledOnce();
+    expect(await stopped()).toBe(false);
+    first.exit();
+    expect(await stopped()).toBe(false);
+    second.exit();
+    expect(await stopped()).toBe(true);
+  });
+
+  it("waits for a Docker agent's container, which outlasts its terminal", async () => {
+    const { agentId, exit } = await agentThatLingers(true);
+    let containerStopped: (() => void) | undefined;
+    mockExecFile.mockImplementationOnce((...args: unknown[]) => {
+      containerStopped = args[args.length - 1] as () => void;
+    });
+    vi.useFakeTimers();
+    const stopped = stopping(agentId);
+    exit();
+    expect(await stopped()).toBe(false);
+    containerStopped?.();
+    expect(await stopped()).toBe(true);
+  });
+
+  it('waits for the process of a chat', async () => {
+    const { spawn } = await vi.importActual<typeof import('child_process')>('child_process');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)']);
+    const ended = new Promise((resolve) => child.once('exit', resolve));
+    mockChatRoots.mockReturnValueOnce([
+      { agentId: 'chat', pid: child.pid ?? 0 },
+      // Another task's chat goes on.
+      { agentId: 'other', pid: process.pid },
+    ]);
+    let done = false;
+    const stopped = stopAgents(['chat']).then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(done).toBe(false);
+    child.kill();
+    await ended;
+    await stopped;
+  });
+
+  it('gives up on an agent that will not end', async () => {
+    const { agentId } = await agentThatLingers();
+    vi.useFakeTimers();
+    const stopped = stopping(agentId);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await stopped()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(await stopped()).toBe(true);
   });
 });
 

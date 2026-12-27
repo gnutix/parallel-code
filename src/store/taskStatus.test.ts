@@ -76,7 +76,7 @@ vi.mock('./pr-checks-state', async (importOriginal) => ({
 }));
 
 // Stub SolidJS reactive primitives — tests run outside a reactive root.
-vi.mock('solid-js', () => {
+vi.mock('solid-js', async (importOriginal) => {
   function createSignal<T>(initial: T): [() => T, (v: T | ((prev: T) => T)) => void] {
     let value = initial;
     const getter = () => value;
@@ -86,6 +86,7 @@ vi.mock('solid-js', () => {
     return [getter, setter];
   }
   return {
+    ...(await importOriginal<typeof import('solid-js')>()),
     createSignal,
     createEffect: vi.fn(),
     createRoot: vi.fn(),
@@ -326,6 +327,13 @@ describe('looksLikeQuestion', () => {
       'enter continue · esc skip',
     ].join('\n');
     expect(looksLikeQuestion(tail)).toBe(true);
+  });
+
+  it("takes Claude's theme menu for a question until its input box shows", () => {
+    const menu =
+      '\x1b[2G❯\x1b[4G✔\x1b[6GAuto\r\n\x1b[6GDark\x1b[11Gmode\r\n\x1b[2Genter\x1b[8Gto\x1b[11Gcontinue\r\n';
+    expect(looksLikeQuestion(menu)).toBe(true);
+    expect(looksLikeQuestion(`${menu}❯ \r\n`)).toBe(false);
   });
 
   it('does not take prose about a trusted repository for a question', () => {

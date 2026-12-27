@@ -6,6 +6,7 @@ import { invoke } from '../lib/ipc';
 import { setStore, store } from '../store/core';
 import type { Project } from '../store/types';
 import { EditProjectDialog } from './EditProjectDialog';
+import { clickBesideDialog, typeInto } from './dialog-test-helpers';
 
 vi.mock('../lib/ipc', () => ({ invoke: vi.fn() }));
 vi.mock('../lib/dialog', async (importOriginal) => ({
@@ -69,7 +70,11 @@ it('saves project fields even when the peer-access update fails', async () => {
   expect(onClose).not.toHaveBeenCalled();
 });
 
-function renderDialog(extra: Partial<Project> = {}, focusChecks = false) {
+function renderDialog(
+  extra: Partial<Project> = {},
+  openOn?: 'verification' | 'chat',
+  onClose = vi.fn(),
+) {
   const project: Project = {
     id: 'p',
     name: 'P',
@@ -80,7 +85,7 @@ function renderDialog(extra: Partial<Project> = {}, focusChecks = false) {
   const host = document.createElement('div');
   document.body.append(host);
   dispose = render(
-    () => <EditProjectDialog project={project} focusChecks={focusChecks} onClose={vi.fn()} />,
+    () => <EditProjectDialog project={project} openOn={openOn} onClose={onClose} />,
     host,
   );
 }
@@ -114,12 +119,23 @@ it.each([
   expect(headings()).toEqual(sections);
 });
 
+it('is not closed by a click beside it while a change is unsaved', () => {
+  const onClose = vi.fn();
+  renderDialog({ agentEnv: { MODE: 'test' } }, undefined, onClose);
+  typeInto('input.input-field', 'Renamed');
+  clickBesideDialog();
+  expect(onClose).not.toHaveBeenCalled();
+  typeInto('input.input-field', 'P');
+  clickBesideDialog();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it('opens on General, or on Verification when asked to focus the checks', () => {
   renderDialog();
   expect(selectedTab()).toBe('General');
   dispose?.();
   document.body.replaceChildren();
-  renderDialog({}, true);
+  renderDialog({}, 'verification');
   expect(selectedTab()).toBe('Verification');
   const panel = document.getElementById(
     document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('aria-controls') ??
@@ -147,6 +163,20 @@ it('switches tabs with the arrow keys and moves focus along', () => {
     new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
   );
   expect(selectedTab()).toBe('General');
+});
+
+it('offers the colours by name and marks the chosen one', () => {
+  renderDialog({ color: 'hsl(210, 70%, 75%)' });
+  const colours = [
+    ...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Color"] button'),
+  ];
+  const chosen = () =>
+    colours
+      .filter((button) => button.getAttribute('aria-pressed') === 'true')
+      .map((button) => button.getAttribute('aria-label'));
+  expect(chosen()).toEqual(['Light blue']);
+  colours[0].click();
+  expect(chosen()).toEqual(['Red']);
 });
 
 it('saves the chosen icon and clears it with "No icon"', async () => {

@@ -4,7 +4,9 @@
 // start tasks and follow up on them; see `coordinatorFollows`.
 
 import { batch } from 'solid-js';
+import { IPC } from '../../electron/ipc/channels';
 import { kanbanAgentTaskId } from '../documents/task-id';
+import { invoke } from '../lib/ipc';
 import {
   withProjectChatSetting,
   type ProjectChatSetting,
@@ -15,10 +17,14 @@ import { setStore, store } from './core';
 import { delegationRequest } from './delegation';
 import { triggerFocus } from './focused-panel';
 import { openKanban, planViewProjectId } from './kanban';
+import { chatIsTab, chatTabShown, openLibrary, showChatTab } from './library-page';
 import { errMessage } from '../lib/log';
-import { NOTIFICATION_ERROR_MS, showNotification } from './notification';
+import { showNotification, type NotificationAction } from './notification';
+import { askForProjectChat, projectChatOpenOnPage } from './project-page-chat';
 import { boardShown, boardSidePanelOpen, closeBoardSidePanel } from './project-pages';
-import { delegationPolicy, isPlannableProject } from './projects';
+import { delegationPolicy, isPlannableProject, onlyPlannableProjectId } from './projects';
+import { uncover } from './uncover';
+import { toggleVisualizations } from './visualizations';
 
 export function projectChatSettings(projectId: string): ProjectChatSettings {
   return store.projects.find((p) => p.id === projectId)?.projectChat ?? {};
@@ -56,15 +62,37 @@ export async function setProjectChatConfirmTasks(projectId: string, on: boolean)
 /** `setProjectChatConfirmTasks` for a click: a refusal is shown, not thrown. */
 export function changeProjectChatConfirmTasks(projectId: string, on: boolean): void {
   setProjectChatConfirmTasks(projectId, on).catch((error: unknown) =>
-    showNotification(`Could not change confirming tasks: ${errMessage(error)}`, {
-      durationMs: NOTIFICATION_ERROR_MS,
+    showNotification(`Could not change confirming tasks: ${errMessage(error)}`, { tone: 'error' }),
+  );
+}
+
+/**
+ * Lets Codex's automatic review answer what Codex asks, or has it ask the user again: in
+ * Project chat from its next message, or in a terminal from its next start, and in the
+ * tasks it starts from now on.
+ */
+export async function setProjectChatAutoReview(projectId: string, on: boolean): Promise<void> {
+  const taskId = kanbanAgentTaskId(projectId);
+  const agentId = store.tasks[taskId]?.agentIds[0];
+  if (agentId) {
+    await invoke(IPC.AgentChat, { action: 'setAutoReview', agentId, autoReview: on });
+    setStore('tasks', taskId, 'codexAutoReview', on);
+  }
+  setProjectChatSetting(projectId, 'codexAutoReview', on);
+}
+
+/** `setProjectChatAutoReview` for a click: a failure is shown, not thrown. */
+export function changeProjectChatAutoReview(projectId: string, on: boolean): void {
+  setProjectChatAutoReview(projectId, on).catch((error: unknown) =>
+    showNotification(`Could not change who answers Codex: ${errMessage(error)}`, {
+      tone: 'error',
     }),
   );
 }
 
 /**
  * Whether the task came from one of Project chat's proposal cards, which the
- * user started, rather than from Project chat itself.
+ * user started, or from its line, rather than from Project chat just now.
  */
 export function startedFromProjectChatCard(projectId: string, taskId: string): boolean {
   const cards = store.tasks[kanbanAgentTaskId(projectId)]?.taskSuggestions ?? [];
@@ -101,16 +129,28 @@ function projectChatShownOnPlan(projectId: string): boolean {
   return store.kanbanProjectId === projectId && boardShown() && projectChatOpenOnPlan(projectId);
 }
 
-/** Whether the project page shows the project; Project chat is always open there. */
-function projectChatOnProjectPage(projectId: string): boolean {
-  return store.libraryProjectId === projectId && isPlannableProject(projectId);
+/**
+ * Shows or hides Project chat on the project page; showing it the first time starts it.
+ * Hiding it also closes the task beside it, so the page is back in its place.
+ */
+export function setProjectChatOpenOnPage(projectId: string, open: boolean): void {
+  batch(() => {
+    setProjectChatSetting(projectId, 'closedOnPage', !open);
+    if (open) askForProjectChat(projectId);
+    else setStore('projects', (p) => p.id === projectId, 'projectChatThreadTaskId', undefined);
+  });
+}
+
+/** Whether the project page on screen has Project chat, beside the page or as a tab. */
+function projectChatShownOnPage(projectId: string): boolean {
+  return store.libraryProjectId === projectId && projectChatOpenOnPage(projectId);
 }
 
 /** Whether Project chat is on screen now: on Plan, the project page or the Board's chat panel. */
 export function projectChatOnScreen(projectId: string): boolean {
   return (
     projectChatShownOnPlan(projectId) ||
-    projectChatOnProjectPage(projectId) ||
+    (projectChatShownOnPage(projectId) && (!chatIsTab() || chatTabShown())) ||
     boardChatShows(projectId)
   );
 }
@@ -121,8 +161,8 @@ const promptKey = (projectId: string) => `${kanbanAgentTaskId(projectId)}:prompt
  * Opens the project's Plan with Project chat showing and its prompt box
  * focused. A task shown beside the board gives the chat its place; an open
  * new-task draft keeps it, since closing the draft would discard what was typed.
- * On the project page, which already shows the chat, it only focuses it; on
- * the running-tasks Board it opens in the Board's chat panel, so the user stays there.
+ * On the project page it opens beside the page; on the running-tasks Board it
+ * opens in the Board's chat panel, so the user stays there.
  */
 export function openProjectChat(projectId: string): boolean {
   if (!isPlannableProject(projectId)) return false;
@@ -130,8 +170,8 @@ export function openProjectChat(projectId: string): boolean {
     openBoardChat(projectId);
     return true;
   }
-  if (projectChatOnProjectPage(projectId)) {
-    triggerFocus(promptKey(projectId));
+  if (store.libraryProjectId === projectId) {
+    showChatOnPage(projectId);
     return true;
   }
   const draftOpen = store.showNewTaskPanel;
@@ -149,29 +189,69 @@ export function openProjectChat(projectId: string): boolean {
   return true;
 }
 
+/** Shows the chat on the project page that is open or just opening, with its prompt box focused. */
+function showChatOnPage(projectId: string): void {
+  batch(() => {
+    setProjectChatOpenOnPage(projectId, true);
+    showChatTab();
+  });
+  // The prompt box registers its focus function once the pane has mounted.
+  queueMicrotask(() => triggerFocus(promptKey(projectId)));
+}
+
 /**
- * The project the shortcut opens Project chat for: the project page or plan on
- * screen, the selected project, else the active task's. The plan stays set
- * under the project page, so the page comes first.
+ * Shows a Project chat that waits on the user: where the Board or Plan on screen
+ * has it, else on the project page.
+ */
+export function openWaitingProjectChat(projectId: string): void {
+  if (!isPlannableProject(projectId)) return;
+  const onPlan = store.kanbanProjectId === projectId && boardShown();
+  if (!runningBoardShown() && !onPlan && store.libraryProjectId !== projectId)
+    openLibrary(projectId, 'threads');
+  openProjectChat(projectId);
+}
+
+/** The button of a notice about something in the project's chat. */
+export const openProjectChatAction = (projectId: string): NotificationAction => ({
+  label: 'Open Project chat',
+  run: () => {
+    // The notice lies over these, the chat would open behind them.
+    toggleVisualizations(false);
+    openProjectChat(projectId);
+    uncover('Project chat');
+  },
+  available: () => isPlannableProject(projectId),
+});
+
+/**
+ * The project the shortcut opens Project chat for: the project page, GitHub
+ * issues or plan on screen, the selected project, the active task's, else the
+ * only one there is. The plan stays set under the pages, so they come first.
  */
 function projectChatTargetProjectId(): string | null {
   if (isPlannableProject(store.libraryProjectId)) return store.libraryProjectId;
+  if (isPlannableProject(store.githubIssuesProjectId)) return store.githubIssuesProjectId;
   if (isPlannableProject(store.kanbanProjectId)) return store.kanbanProjectId;
   const selected = planViewProjectId();
   if (selected) return selected;
   const id = store.activeTaskId;
   const taskProject = id ? store.tasks[id]?.projectId : undefined;
-  return taskProject && isPlannableProject(taskProject) ? taskProject : null;
+  return taskProject && isPlannableProject(taskProject) ? taskProject : onlyPlannableProjectId();
 }
 
 /**
- * The shortcut: closes Project chat while Plan shows it, else opens it for the
- * project in context. The project page cannot close it, so there it focuses it.
- * The running-tasks Board opens or closes its own chat panel instead.
+ * The shortcut: closes Project chat while Plan or the project page shows it, else
+ * opens it for the project in context. The running-tasks Board opens or closes its
+ * own chat panel instead.
  */
 export function toggleProjectChat(): void {
   if (runningBoardShown()) {
     toggleBoardChat();
+    return;
+  }
+  const page = store.libraryProjectId;
+  if (page && projectChatShownOnPage(page) && projectChatOnScreen(page)) {
+    setProjectChatOpenOnPage(page, false);
     return;
   }
   const shown = store.kanbanProjectId;

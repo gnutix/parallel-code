@@ -11,18 +11,20 @@ import {
   finishRuntime,
   finishView,
   type FinishView,
+  mergesLocally,
 } from '../store/finish-request-state';
 import { setFinishAutoMerge } from '../store/finish-requests';
 import { reviewHold } from '../store/pr-landing';
+import { taskGitCancelling } from '../store/task-git';
 import { isTaskWorking } from '../store/taskStatus';
 import type { Task } from '../store/types';
 import { canSetAside } from '../lib/merge-target';
-import { mergeFinishRequest } from './finish-request-merge';
+import { cancelFinishMerge, mergeFinishRequest } from './finish-request-merge';
 
 /** Why an approved merge whose checks passed still waits, beside the status. */
 const REVIEW_NOTES: Record<NonNullable<ReturnType<typeof reviewHold>>, string> = {
   open: ' · waiting until review comments are settled',
-  'gave-up': ' · reviews open, so Merge needs your click',
+  'gave-up': ' · reviews open, so Merge PR needs your click',
   unread: ' · checking for open review comments first',
 };
 
@@ -36,6 +38,9 @@ const HEADINGS: Record<FinishView['kind'], string> = {
   merging: 'Merging',
   merged: 'Merged',
 };
+
+/** What the second button does while a local merge runs, in place of Dismiss or Hide. */
+export const CANCEL_MERGE_TITLE = 'Stop the merge; nothing is merged then';
 
 /** The name of the task's agent, for a sentence about it. */
 export function finishAgentName(task: Task): string {
@@ -63,6 +68,10 @@ export function createFinishAction(task: Accessor<Task>, openFinish: () => void)
   // So does one whose agent works again: no one-click merge, yet a stuck agent can't block it.
   const needsDialog = () =>
     reworking() || conflicted() || ['blocked', 'stale', 'failed'].includes(view()?.kind ?? '');
+  // Beside Open Finish when only a check stands in the way; on conflicts the merge would stop.
+  const offersAnyway = () => view()?.overridable === true && !conflicted();
+  // Kept but disabled while the agent works again, so its neighbours do not move.
+  const mergesAnyway = () => offersAnyway() && !reworking() && !runtime().merging;
   // While checks run, the click approves merging once they pass, as GitHub's auto-merge does.
   const waiting = () => view()?.kind === 'waiting';
   // Without motion, checks that take minutes look stuck.
@@ -76,18 +85,31 @@ export function createFinishAction(task: Accessor<Task>, openFinish: () => void)
     (needsDialog() || view()?.kind === 'ready' || (waiting() && !request()?.userApproved));
   // Uncommitted changes that stopped a local merge; a request in any other state has its own next step.
   const target = () =>
-    ['ready', 'merging'].includes(view()?.kind ?? '') && !needsDialog() && !view()?.prNumber
+    ((offersAnyway() && !reworking()) ||
+      (['ready', 'merging'].includes(view()?.kind ?? '') && !needsDialog())) &&
+    !view()?.prNumber
       ? runtime().target
       : undefined;
   const setsAside = () => {
     const changes = target();
     return changes !== undefined && canSetAside(changes);
   };
+  // GitHub cannot be told to stop a merge it was asked for.
+  const cancellable = () =>
+    (runtime().merging === true && !view()?.prNumber) ||
+    (request() !== undefined && mergesLocally(task().id));
+  const cancelling = () => runtime().cancelling === true || taskGitCancelling(task().id);
   const label = () => {
-    if (view()?.kind === 'merging') return 'Merging…';
+    if (view()?.kind === 'merging') return cancelling() ? 'Cancelling…' : 'Merging…';
     if (needsDialog()) return 'Open Finish';
     if (target()) return setsAside() ? 'Set aside and merge' : 'Try again';
-    return waiting() ? 'Merge when ready' : 'Merge';
+    // Names the route: a pull request merges on GitHub, anything else on this machine.
+    const merge = view()?.prNumber ? 'Merge PR' : 'Merge';
+    return waiting() ? `${merge} when ready` : merge;
+  };
+  const anywayLabel = () => {
+    if (setsAside()) return 'Set aside and merge';
+    return view()?.prNumber ? 'Merge PR anyway' : 'Merge anyway';
   };
   /** What reviewers hold an approved merge for; a click on Merge goes ahead regardless. */
   const heldFor = () =>
@@ -97,7 +119,7 @@ export function createFinishAction(task: Accessor<Task>, openFinish: () => void)
   // Close in length to each other, so the status line keeps its height as they swap.
   const approvalNote = () => {
     if (!request()?.userApproved) return '';
-    if (view()?.needsClick) return ' · no CI to wait for, so Merge needs your click';
+    if (view()?.needsClick) return ' · no CI to wait for, so Merge PR needs your click';
     const held = heldFor();
     if (held) return REVIEW_NOTES[held];
     if (view()?.confirming) return ' · confirming before merging, as you asked';
@@ -120,13 +142,17 @@ export function createFinishAction(task: Accessor<Task>, openFinish: () => void)
   const mergeFailed = () => runtime().failed === true || runtime().conflicts === true;
   // Once its agent works on it again, a stopped merge is history, not an alarm.
   const alarming = () => mergeFailed() && !reworking();
+  /** Merges now, whatever the checks say; resolves once the merge has ended. */
+  const merge = (): Promise<void> =>
+    setsAside() ? mergeFinishRequest(task().id, { setAside: true }) : mergeFinishRequest(task().id);
   /** Resolves once a merge it started has ended. */
   const run = async (): Promise<void> => {
     if (needsDialog()) openFinish();
     else if (waiting()) setFinishAutoMerge(task().id, true);
-    else if (setsAside()) await mergeFinishRequest(task().id, { setAside: true });
-    else await mergeFinishRequest(task().id);
+    else await merge();
   };
+  /** Stops the merge while it is `cancellable`. */
+  const cancel = (): void => cancelFinishMerge(task().id);
   return {
     request,
     view,
@@ -138,11 +164,17 @@ export function createFinishAction(task: Accessor<Task>, openFinish: () => void)
     working,
     enabled,
     target,
+    cancellable,
     label,
+    offersAnyway,
+    mergesAnyway,
+    anywayLabel,
+    merge,
     heading,
     status,
     alarming,
     run,
+    cancel,
   };
 }
 

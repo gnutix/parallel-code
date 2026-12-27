@@ -4,7 +4,7 @@ Follow your agents and answer them from a phone. On the desktop, **Connect phone
 
 ## Paired phones
 
-A phone that enters the PIN shown in **Connect phone** is paired: it can reply to agents and create tasks. **Connect phone** lists every paired phone with a name taken from its browser (for example "iPhone · Safari"; the Android app shows as "Android app"), the date it was paired, and whether it is connected now. Phones paired before this list existed show as "Phone" without a date. A phone that did not choose **Keep this device authenticated** is marked as paired until the app restarts.
+A phone that enters the PIN shown in **Connect phone** is paired: it can reply to agents and create tasks. Until then it can only watch. In the browser, a chat still shows what the agent asks, including the change it wants to make, but offers **Enable replies** in place of the answers; that button asks for the PIN and then returns to the chat. **Connect phone** lists every paired phone with a name taken from its browser (for example "iPhone · Safari"; the Android app shows as "Android app"), the date it was paired, and whether it is connected now. Phones paired before this list existed show as "Phone" without a date. A phone that did not choose **Keep this device authenticated** is marked as paired until the app restarts.
 
 **Revoke** ends one phone's access at once: its open connection closes, its pairing stops working, and it no longer receives notifications. Revoking also replaces the QR code's connection link, so the revoked phone cannot keep watching through the old link. Your other paired phones stay paired; phones that only watch without pairing need to scan the new QR code. To use the revoked phone again, scan the QR code and pair it with a new PIN. **Disconnect** still revokes every phone and stops phone access.
 
@@ -22,9 +22,11 @@ While Project chat works or is not running, your messages wait on your computer,
 
 Where Project chat runs in the terminal view on the desktop, the phone shows its terminal instead, and the keys below the message box reach it, to answer what it asks. After you send there, the phone says whether Project chat got the message or why it waits.
 
+The line under the header counts what needs you, what is ready to review, what is proposed and what runs, as [on the desktop](kanban.md#open-tasks). Tap it to unfold the whole list over the conversation. A task opens with a tap, and you answer it there. Start, change or dismiss proposals on your computer, or tell Project chat to start them. Notes proposed for the project memory show only on your computer.
+
 Project chat is listed while it is in use: a message went to it within the last day, a message waits for it, or it asks you something. When Project chat flags a decision it asked in its reply, it shows as **Needs input** with that question in place of its last line, until you send it a message or it starts a new turn.
 
-The Android app lists Project chat among the tasks and opens the same conversation. It does not show what waits, so it does not send a message that would have to wait: it says why and keeps your text.
+The Android app lists Project chat among the tasks and opens the same conversation. It shows neither that list nor what waits, so it does not send a message that would have to wait: it says why and keeps your text.
 
 ## Android app
 

@@ -68,8 +68,11 @@ async function describeNestedRepo(worktreePath: string, name: string): Promise<N
     if (trackedEntries.some((entry) => !entry.startsWith('120000 '))) return null;
     const { stdout: branch } = await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd: path.join(worktreePath, name),
+      // Where the folder is no repository after all, git would answer for the worktree.
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: worktreePath },
     });
-    return { name, branch: branch.trim() };
+    const linked = (await fs.promises.lstat(path.join(worktreePath, name))).isSymbolicLink();
+    return { name, branch: branch.trim(), ...(linked && { linked }) };
   } catch (err) {
     console.warn(`Skipping nested repository '${name}' in ${worktreePath}:`, err);
     return null;
@@ -154,12 +157,15 @@ export function getChangedFilesWithNested(
   );
 }
 
-/** Uncommitted changes of the task and its nested repos. */
-export function getUncommittedChangedFilesWithNested(worktreePath: string): Promise<ChangedFile[]> {
+/** Uncommitted changes of the task, or what a commit of them takes, and of its nested repos. */
+export function getUncommittedChangedFilesWithNested(
+  worktreePath: string,
+  forCommit = false,
+): Promise<ChangedFile[]> {
   return withNestedChangedFiles(
     worktreePath,
-    getUncommittedChangedFiles(worktreePath),
-    getUncommittedChangedFiles,
+    getUncommittedChangedFiles(worktreePath, forCommit),
+    (repoPath) => getUncommittedChangedFiles(repoPath),
   );
 }
 

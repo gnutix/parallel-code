@@ -19,16 +19,24 @@ export function createFocusTrap(
       const el = container();
       if (!el) return;
       e.preventDefault();
-      // Reserved-space slots (hints, errors) hide with visibility, and focus()
-      // on a hidden element does nothing, which would stall Tab on it.
+      // Reserved-space slots (hints, errors) hide with visibility, and a drawing
+      // of something is inert. focus() on either does nothing, which would stall
+      // Tab on it.
       const els = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (candidate) => candidate.checkVisibility?.({ visibilityProperty: true }) !== false,
+        (candidate) =>
+          candidate.checkVisibility?.({ visibilityProperty: true }) !== false &&
+          !candidate.closest('[inert]'),
       );
       if (els.length === 0) return;
-      const idx = els.indexOf(document.activeElement as HTMLElement);
+      // Counted rather than looked up: the focus can be on an element that is no
+      // tab stop itself, such as a line of a diff, and goes on from there.
+      const active = document.activeElement ?? document.body;
+      const before = els.filter(
+        (candidate) => candidate.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).length;
       const next = e.shiftKey
-        ? els[(idx <= 0 ? els.length : idx) - 1]
-        : els[(idx + 1) % els.length];
+        ? els[(before || els.length) - 1]
+        : els[(els[before] === active ? before + 1 : before) % els.length];
       next.focus();
     };
     document.addEventListener('keydown', handler);

@@ -14,6 +14,7 @@ import type {
 import type { FileDiff } from '../lib/unified-diff-parser';
 import { ReviewProvider, useReview, type ReviewContextValue } from './ReviewProvider';
 import { ReviewCommentsButton } from './ReviewSidebarPanel';
+import { hasUnsentReviewComments } from './unsent-review-comments';
 
 vi.mock('../store/tasks', () => ({
   sendPrompt: vi.fn(),
@@ -115,6 +116,30 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe('ReviewProvider client lifecycle', () => {
+  it('says its task has unsent comments, whether its viewer is open or not', async () => {
+    const { review, setOpen } = mountReview();
+    review.completeDiffLoad('diff-a', renderedDiff());
+    expect(hasUnsentReviewComments('task-a')).toBe(false);
+
+    review.addAnnotation({
+      id: 'annotation-1',
+      filePath: 'src/app.ts',
+      startLine: 10,
+      endLine: 10,
+      selectedText: 'runAsync();',
+      comment: 'Handle this promise.',
+    });
+    expect(hasUnsentReviewComments('task-a')).toBe(true);
+    expect(hasUnsentReviewComments('task-b')).toBe(false);
+
+    setOpen(false);
+    await flushAsyncWork();
+    expect(hasUnsentReviewComments('task-a')).toBe(true);
+
+    disposers.pop()?.();
+    expect(hasUnsentReviewComments('task-a')).toBe(false);
+  });
+
   it('keeps durable comments on same-diff reopen and clears transient interaction state', async () => {
     const loadFindings = vi.fn(async () => [finding('finding-1')]);
     const { review, setOpen } = mountReview({ loadFindings });
@@ -287,6 +312,40 @@ describe('ReviewProvider client lifecycle', () => {
     expect(review.findings()).toMatchObject([
       { id: 'current-finding', freshness: 'current', state: 'open' },
     ]);
+  });
+
+  it('runs a provider that asks first only on a click, for each diff anew', async () => {
+    const loadFindings = vi.fn(async () => [finding('finding-1')]);
+    const { review, setOpen } = mountReview({
+      loadFindings,
+      request: { label: 'Run it', title: 'Runs code you have not read' },
+    });
+    review.completeDiffLoad('diff-a', renderedDiff());
+    await flushAsyncWork();
+    expect(loadFindings).not.toHaveBeenCalled();
+    expect(review.findingsLoading()).toBe(false);
+
+    review.refreshFindings();
+    await flushAsyncWork();
+    expect(loadFindings).toHaveBeenCalledTimes(1);
+    expect(review.findings()).toMatchObject([{ id: 'finding-1', freshness: 'current' }]);
+
+    // Reopened on the same diff, the results are still there and nothing runs again.
+    setOpen(false);
+    await flushAsyncWork();
+    setOpen(true);
+    await flushAsyncWork();
+    review.beginDiffLoad();
+    review.completeDiffLoad('diff-a', renderedDiff());
+    await flushAsyncWork();
+    expect(review.findings()).toMatchObject([{ id: 'finding-1', freshness: 'current' }]);
+
+    // Another diff may hold other code, so the click does not carry over.
+    review.beginDiffLoad();
+    review.completeDiffLoad('diff-b', renderedDiff('runAsync(2);'));
+    await flushAsyncWork();
+    expect(review.findings()).toEqual([]);
+    expect(loadFindings).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a completed submission after navigation moves to another diff', async () => {

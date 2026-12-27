@@ -9,6 +9,8 @@ import { ChangeTourButton } from './ChangeTourButton';
 import { createChangeTour, type ChangeTourController } from '../lib/create-change-tour';
 import type { TourStop } from '../lib/change-tour';
 import type { ChangedFile } from '../ipc/types';
+import { createEslintQualityFindingProvider } from '../lib/eslint-quality-findings';
+import type { QualityFindingProvider } from '../lib/quality-findings';
 import { useReview } from './ReviewProvider';
 import { store, updateTaskNotes } from '../store/store';
 import type { Task } from '../store/types';
@@ -46,7 +48,9 @@ vi.mock('../store/store', async () => {
   };
 });
 vi.mock('./Dialog', () => ({
-  Dialog: (props: { children: JSX.Element }) => <div>{props.children}</div>,
+  Dialog: (props: { fullWindow?: boolean; children: JSX.Element }) => (
+    <div data-full-window={props.fullWindow}>{props.children}</div>
+  ),
 }));
 vi.mock('./ChangedFilesList', () => ({
   ChangedFilesList: (props: { filesOverride?: ChangedFile[] }) => (
@@ -92,7 +96,7 @@ afterEach(() => {
 });
 
 const diff = 'diff --git a/first.ts b/first.ts\n@@ -1 +1 @@\n-old\n+new\n';
-function mount(background = false, rawDiff = diff) {
+function mount(background = false, rawDiff = diff, findingProvider?: QualityFindingProvider) {
   vi.mocked(invoke).mockImplementation(async (channel) =>
     channel === IPC.GetAllFileDiffs
       ? rawDiff
@@ -124,6 +128,7 @@ function mount(background = false, rawDiff = diff) {
           startTour={startTour()}
           worktreePath="/repo"
           taskId="task"
+          findingProvider={findingProvider}
           onClose={() => setTarget(null)}
         />
       </>
@@ -279,6 +284,7 @@ it('does not show a duplicate tour control in the ordinary changes overlay', asy
   await vi.waitFor(() =>
     expect(host.querySelector('[data-testid="diff-target"]')?.textContent).toContain('new'),
   );
+  expect(host.querySelector('[data-full-window="true"]')).not.toBeNull();
   expect(host.querySelector('aside')?.style.width).toBe('300px');
   expect(host.textContent).not.toContain('Generate tour');
   expect(host.textContent).not.toContain('Start tour');
@@ -286,6 +292,32 @@ it('does not show a duplicate tour control in the ordinary changes overlay', asy
     false,
   );
   expect(host.querySelector('[aria-label="Guided change tour"]')).toBeNull();
+});
+
+// ESLint loads the config in the worktree, which for a pull request is its author's code.
+it.each<[string, boolean, number, string]>([
+  ["waits for a click before linting a pull request's code", true, 0, 'Run ESLint'],
+  ['lints any other task as its diff opens', false, 1, 'Refresh findings'],
+])('%s', async (_name, pullRequest, opened, button) => {
+  const { host } = mount(
+    false,
+    diff,
+    createEslintQualityFindingProvider(
+      () => '/repo',
+      () => pullRequest,
+    ),
+  );
+  const runs = () =>
+    vi.mocked(invoke).mock.calls.filter(([channel]) => channel === IPC.GetEslintQualityFindings);
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-testid="diff-target"]')?.textContent).toContain('new'),
+  );
+  expect(runs()).toHaveLength(opened);
+  const run = [...host.querySelectorAll('button')].find((el) => el.textContent === button);
+  // The first automatic run disables the button until it is done.
+  await vi.waitFor(() => expect(run?.disabled).toBe(false));
+  run?.click();
+  expect(runs()).toHaveLength(opened + 1);
 });
 
 // The chat's "Review changes" button opens the viewer without a file to focus.
@@ -621,13 +653,15 @@ it.each([
     );
     await vi.waitFor(() => expect(host.querySelectorAll('[data-line-type="add"]')).toHaveLength(1));
     const gap = await vi.waitFor(() => {
-      const found = [...host.querySelectorAll('div')].find(
-        (el) => el.children.length === 0 && / lines (hidden|not shown)$/.test(el.textContent ?? ''),
+      const found = [...host.querySelectorAll<HTMLElement>('div, button')].find(
+        (el) =>
+          el.children.length === 0 && /hidden lines$|lines not shown$/.test(el.textContent ?? ''),
       );
       if (!found) throw new Error('no gap row yet');
       return found;
     });
-    expect(gap.textContent).toBe(expands ? '8 lines hidden' : '8 lines not shown');
+    expect(gap.textContent).toBe(expands ? 'Show 8 hidden lines' : '8 lines not shown');
+    expect(gap.matches('button')).toBe(expands);
     gap.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     // A past commit's line numbers do not match today's file, so nothing is read from it.

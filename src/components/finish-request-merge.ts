@@ -6,6 +6,7 @@
  */
 
 import { IPC } from '../../electron/ipc/channels';
+import { MERGE_CANCELLED } from '../../electron/shared/git-cancelled';
 import type { MergeStatus, MergeTargetChanges, PullRequestDetails } from '../ipc/types';
 import { invoke } from '../lib/ipc';
 import { errMessage, warn } from '../lib/log';
@@ -16,16 +17,16 @@ import { clearFinishRequest, scanCommitted, setFinishAutoMerge } from '../store/
 import { setPendingAction } from '../store/focus';
 import { getPullRequestDetails, mergePullRequestForTask } from '../store/github';
 import { advanceKanbanCard } from '../store/kanban';
-import { NOTIFICATION_ERROR_MS, showNotification } from '../store/notification';
+import { showNotification } from '../store/notification';
 import { searchTaskPrs } from '../store/pr-checks';
 import { cleansUpOnMerge, closesTaskOnMerge, getProjectPath } from '../store/projects';
+import { cancelTaskGit } from '../store/task-git';
 import { taskPrUrl } from '../store/task-prs';
 import { hideFinishedTurn, mergeTask } from '../store/tasks';
 import type { Task } from '../store/types';
 import { closeIfMergedClean } from './close-after-pr-merge';
 import { prMergeBlocker } from './pr-actions';
 
-const IPC_ERROR_PREFIX = /^Error invoking remote method '[^']+': (?:Error: )?/;
 // Worded by `mergeFailure` in electron/ipc/git-merge.ts and by `prMergeBlocker`.
 const CONFLICT_ERRORS = /stopped on conflicts|has conflicts with its base branch/;
 
@@ -67,25 +68,23 @@ async function targetChanges(task: Task): Promise<MergeTargetChanges | undefined
 async function mergeLocally(
   task: Task,
   target: MergeTargetChanges | undefined,
-  setAside: boolean,
+  { headSha, setAside }: { headSha: string; setAside: boolean },
 ): Promise<void> {
+  if (finishRuntime(task.id).cancelling) throw new Error(MERGE_CANCELLED);
   // Edits in the main checkout are never set aside unseen: the card names them first.
   if (target && !(setAside && canSetAside(target))) throw new TargetChangesError(target);
   // Read before merging: cleanup removes the task from the store.
-  const { id, name, projectId, branchName } = task;
+  const { id, projectId, branchName } = task;
   const closes = finishRequest(id)?.closes ?? [];
   await mergeTask(id, {
     cleanup: !closesSeparately(task) && cleansUpOnMerge(projectId),
     allowDirtyTarget: setAside,
+    expectedHead: headSha,
+    // The card listing them goes with the merge, and no PR closes them.
+    ...(closes.length && { note: `Close by hand: ${closes.map((n) => `#${n}`).join(', ')}.` }),
   });
   endFinish(id);
   void advanceKanbanCard(projectId, branchName, 'done');
-  // The card listing them goes with the merge, and no PR closes them.
-  if (closes.length)
-    showNotification(`Merged ${name}. Close by hand: ${closes.map((n) => `#${n}`).join(', ')}`, {
-      tone: 'success',
-      durationMs: NOTIFICATION_ERROR_MS,
-    });
 }
 
 async function mergeThroughPr(
@@ -124,13 +123,12 @@ async function mergeRequested(
   const knownPrUrl = taskPrUrl(task);
   // The main checkout is read alongside, so it adds nothing to the gap below.
   const [search, target] = await Promise.all([searchTaskPrs(task.id), targetChanges(task)]);
-  if (search === 'failed')
+  if (search !== 'done')
     throw new Error('GitHub could not be asked whether this branch has a pull request.');
   // After asking GitHub, so the gap before the merge is one local read.
-  // shortcut: HEAD and a clean worktree are checked here, not inside the merge's worktree
-  // lock, so a commit or edit made in that moment goes with a local merge, and its cleanup
-  // removes the edit. Upgrade path: pass the sha to the backend merge and check both under
-  // the lock.
+  // shortcut: HEAD is checked here, not inside the merge's worktree lock, so a commit made in
+  // that moment goes with a local merge. Upgrade path: pass the sha to the backend merge and
+  // check it under the lock. An edit made then keeps the task open (see mergeTask).
   const scan = await scanCommitted(task);
   if (scan.headSha !== options.headSha)
     throw new Error('The branch has new commits since the agent asked to finish.');
@@ -146,18 +144,31 @@ async function mergeRequested(
   if (url && pr && pr.state !== 'CLOSED') {
     // Merge was offered on local facts; this PR's checks were never waited for.
     if (url !== knownPrUrl)
-      throw new Error(`PR #${pr.number} was opened since; Merge waits for its checks.`);
+      throw new Error(`PR #${pr.number} was opened since; Merge PR waits for its checks.`);
     return mergeThroughPr(task, { ...pr, url }, options);
   }
-  await mergeLocally(task, target, options.setAside);
+  await mergeLocally(task, target, options);
   return 'merged';
+}
+
+/**
+ * Stops the task's merge, which the Finish dialog or a phone may have begun as well as the card. It
+ * must be a local one: GitHub finishes one it was asked for.
+ */
+export function cancelFinishMerge(taskId: string): void {
+  const current = finishRuntime(taskId);
+  if (current.cancelling) return;
+  if (current.merging) setFinishRuntime(taskId, { ...current, cancelling: true });
+  // Does nothing before git is asked; `mergeLocally` then does not ask it.
+  void cancelTaskGit(taskId);
 }
 
 /**
  * The card's Merge, and the watcher's once the user approved in the chat or
  * on the card (`unattended`). A failure or a queued merge stays on the card as a note and
- * takes back the approval, so nothing retries unseen. `setAside` is the click on
- * a card that named the uncommitted changes the merge would set aside.
+ * takes back the approval, so nothing retries unseen. So does the user's Cancel, also of a
+ * merge that they began with a click. `setAside` is the click on a card that named the
+ * uncommitted changes the merge would set aside.
  */
 export async function mergeFinishRequest(
   taskId: string,
@@ -171,6 +182,7 @@ export async function mergeFinishRequest(
   setFinishRuntime(taskId, { merging: true, ...(shown && { target: shown }) });
   let note: string;
   let failed = false;
+  let cancelled = false;
   let conflicts = false;
   let target: MergeTargetChanges | undefined;
   try {
@@ -182,15 +194,17 @@ export async function mergeFinishRequest(
     if (outcome === 'merged') return;
     note = 'GitHub accepted the merge but has not merged it yet.';
   } catch (error) {
-    const message = errMessage(error).replace(IPC_ERROR_PREFIX, '');
-    failed = true;
+    const message = errMessage(error);
+    // Something else may have failed before the merge got to hear of it.
+    cancelled = finishRuntime(taskId).cancelling === true || message.startsWith(MERGE_CANCELLED);
+    failed = message !== MERGE_CANCELLED;
     conflicts = CONFLICT_ERRORS.test(message);
     target = error instanceof TargetChangesError ? error.target : undefined;
-    note = `${unattended ? 'Automatic merge stopped: ' : ''}${message}`;
+    note = `${unattended && failed ? 'Automatic merge stopped: ' : ''}${message}`;
   }
   // Approval first: ending `merging` re-runs the watcher at once, and with the
   // approval still standing it would start the merge again.
-  if (unattended) setFinishAutoMerge(taskId, false);
+  if (unattended || cancelled) setFinishAutoMerge(taskId, false);
   setFinishRuntime(
     taskId,
     failed

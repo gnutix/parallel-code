@@ -6,7 +6,12 @@ import {
   hasTerminalUserActivity,
   type TerminalDraft,
 } from '../shared/terminal-input.js';
-import { stopAgentChat, stopAllAgentChats, runningAgentChatIds } from '../chat/sessions.js';
+import {
+  getChatProcessRoots,
+  runningAgentChatIds,
+  stopAgentChat,
+  stopAllAgentChats,
+} from '../chat/sessions.js';
 import { execFileSync, execFile, spawn as cpSpawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -41,6 +46,7 @@ import {
 } from '../agent-hooks/observations.js';
 import { HOOK_PTY_ENV_KEYS } from '../agent-hooks/hook-script.js';
 import { isClaudeCommand, withClaudeHookSettings } from '../agent-hooks/launch-args.js';
+import { withProjectChatStyle } from '../chat/project-chat-style.js';
 import { hasCodexHookOverride, isCodexCommand } from '../agent-hooks/codex-hooks.js';
 import { createProgramStatusReporter } from '../agent-hooks/program-status.js';
 import {
@@ -53,7 +59,7 @@ import { debug as logDebug, warn as logWarn } from '../log.js';
 import { utf8Text } from './utf8-text.js';
 import { type DockerGitMounts, dockerGitMounts } from './docker-git-mounts.js';
 import { markSandboxedCheckout, markSandboxedWorktree } from './sandboxed-worktrees.js';
-import { taskCpuLimit } from '../task-cpu/controller.js';
+import { launchAtTaskPriority, taskResources } from '../task-resources/controller.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,6 +83,8 @@ interface PtySession {
   scrollback: RingBuffer;
   queries: TerminalQueryResponder;
   lastInputAt: number;
+  /** When someone last pressed Esc or Ctrl+C. */
+  lastInterruptKeyAt: number;
   inputDraft: TerminalDraft;
   /** Present while a peer prompt and any competing input are being written. */
   peerInputQueue?: { data: string; at: number }[];
@@ -515,6 +523,8 @@ export function buildPtySpawnEnv(
 interface PtySpawnSpec {
   spawnCommand: string;
   spawnArgs: string[];
+  /** It starts at task priority already. */
+  lowered: boolean;
   cwd: string | undefined;
   env: Record<string, string>;
   containerName: string | null;
@@ -536,10 +546,14 @@ function buildPtySpawnSpec(
   const containerName = args.dockerMode ? dockerContainerName(args.agentId) : null;
 
   if (!args.dockerMode) {
-    const native = taskCpuLimit.command(command, args.args);
+    // A setup script can fork before its priority is lowered after spawn.
+    const start = isInlineScriptShell(command, args.args)
+      ? launchAtTaskPriority(command, args.args)
+      : { command, args: args.args, lowered: false };
     return {
-      spawnCommand: native.command,
-      spawnArgs: native.args,
+      spawnCommand: start.command,
+      spawnArgs: start.args,
+      lowered: start.lowered,
       cwd,
       env: spawnEnv,
       containerName,
@@ -591,6 +605,7 @@ function buildPtySpawnSpec(
       command,
       ...args.args,
     ],
+    lowered: false,
     cwd: undefined,
     // The docker client needs the same env the `-e KEY` flags name, so it can
     // read those values from its own environment instead of from argv.
@@ -635,6 +650,7 @@ function attachPtyOutputHandlers(
   session: PtySession,
   args: SpawnAgentArgs,
   command: string,
+  lowered: boolean,
 ): void {
   let batchChunks: Buffer[] = [];
   let batchSize = 0;
@@ -721,9 +737,11 @@ function attachPtyOutputHandlers(
     }
   });
 
-  const releaseCpuRoot = containerName ? undefined : taskCpuLimit.track(session.proc.pid);
+  const releaseRoot = containerName
+    ? undefined
+    : taskResources.track(session.proc.pid, args.taskId, lowered);
   session.proc.onExit(({ exitCode, signal }) => {
-    releaseCpuRoot?.();
+    releaseRoot?.();
     session.queries.dispose();
     retireAgentLaunch(args.agentId, session.launchId);
     finishSessionRecording(session.launchId);
@@ -951,7 +969,9 @@ export async function spawnAgent(
   const hasHooks = launchArgs.length !== args.args.length;
   const codexWithHooks = !!codexHooks && hasHooks;
   const reportsProgramStatus = !args.isShell && (!hasHooks || codexWithHooks);
-  const spawnSpec = buildPtySpawnSpec({ ...args, args: launchArgs }, command, cwd, spawnEnv);
+  // After the hook check, which compares lengths: Project chat's style is no hook.
+  const spawnArgs = withProjectChatStyle(command, args.taskId, launchArgs, args.isShell);
+  const spawnSpec = buildPtySpawnSpec({ ...args, args: spawnArgs }, command, cwd, spawnEnv);
 
   const loggedCommand = spawnSpec.containerName ? spawnSpec.spawnCommand : command;
   logDebug('pty', `spawn command ${args.agentId}`, {
@@ -959,7 +979,7 @@ export async function spawnAgent(
     command: loggedCommand,
     args: redactedSpawnArgs(
       loggedCommand,
-      spawnSpec.containerName ? spawnSpec.spawnArgs : launchArgs,
+      spawnSpec.containerName ? spawnSpec.spawnArgs : spawnArgs,
     ),
     cwd,
     dockerMode: args.dockerMode === true,
@@ -1007,6 +1027,7 @@ export async function spawnAgent(
     resizeSubscribers: new Map(),
     scrollback: new RingBuffer(),
     lastInputAt: -Infinity,
+    lastInterruptKeyAt: -Infinity,
     inputDraft: { pending: false, partialKill: false },
     queries: createTerminalQueryResponder({
       cols: args.cols,
@@ -1024,7 +1045,7 @@ export async function spawnAgent(
   };
   sessions.set(args.agentId, session);
   replayCarriedScrollback(notify, session);
-  attachPtyOutputHandlers(notify, session, args, command);
+  attachPtyOutputHandlers(notify, session, args, command, spawnSpec.lowered);
   // After the exit handler is attached, which is what writes and forgets it.
   if (!session.isShell) startSessionRecording(launchId, command);
 
@@ -1097,8 +1118,10 @@ function writeSessionInput(session: PtySession, data: string): void {
   }
   // Claude Code fires no Stop hook for a user interrupt, so consumers that
   // trust hook state (the coordinator) need to hear about the keystroke.
-  if (!session.isShell && INTERRUPT_KEYSTROKES.has(data))
+  if (!session.isShell && INTERRUPT_KEYSTROKES.has(data)) {
+    session.lastInterruptKeyAt = Date.now();
     emitPtyEvent('interrupt', session.agentId);
+  }
 }
 
 export function getAgentPromptSnapshot(
@@ -1117,6 +1140,22 @@ export function getAgentInputBlocker(
   if (session.inputDraft.pending) return 'unsent-input';
   if (Date.now() - session.lastInputAt < 5_000) return 'recent-input';
   return null;
+}
+
+/** An agent reports a stop through a hook script, which a busy machine runs late. */
+const STOP_REPORT_MS = 15_000;
+
+/**
+ * Whether the user may have stopped the agent's turn, here or on a phone: with Esc or Ctrl+C,
+ * or with any key since the turn began, as "No" to a question ends it too. What was typed
+ * before is the prompt, which is often the app's own.
+ */
+export function userMayHaveStopped(agentId: string, turnStart = -Infinity): boolean {
+  const session = sessions.get(agentId);
+  if (!session) return true;
+  const { lastInputAt, lastInterruptKeyAt } = session;
+  const keyAt = lastInputAt > turnStart ? lastInputAt : lastInterruptKeyAt;
+  return Date.now() - keyAt < STOP_REPORT_MS;
 }
 
 /**
@@ -1314,6 +1353,12 @@ export function resumeAgent(agentId: string): void {
 }
 
 export function killAgent(agentId: string): void {
+  void endAgent(agentId);
+}
+
+/** Resolves once the agent's container has stopped, which outlasts its terminal; at once without one. */
+function endAgent(agentId: string): Promise<void> {
+  let containerStopped = Promise.resolve();
   pendingSpawns.delete(agentId);
   codexExitIds.delete(agentId);
   carriedScrollback.delete(agentId);
@@ -1330,13 +1375,51 @@ export function killAgent(agentId: string): void {
     session.subscribers.clear();
     session.resizeSubscribers.clear();
     // Stop the Docker container first so it doesn't keep running after the
-    // local PTY process (docker run) is killed. Fire-and-forget; the PTY kill
-    // below is the authoritative termination signal.
-    if (session.containerName) {
-      stopDockerContainer(session.containerName);
-    }
+    // local PTY process (docker run) is killed. Not waited for here; the PTY
+    // kill below is the authoritative termination signal.
+    if (session.containerName) containerStopped = stopDockerContainer(session.containerName);
     session.proc.kill();
   }
+  return containerStopped;
+}
+
+/** How long `stopAgents` waits for a process that ignores being told to end. */
+const STOP_DEADLINE_MS = 5_000;
+const STOP_POLL_MS = 25;
+
+function processRuns(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Anything but "no such process", e.g. one of another user's.
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/**
+ * Stops agents and shells and resolves once they have ended, containers
+ * included, so that what they left in their worktree is final. One that will
+ * not end is left behind after a while.
+ */
+export async function stopAgents(agentIds: string[]): Promise<void> {
+  const terminals = agentIds.flatMap((id) => sessions.get(id) ?? []);
+  const chats = getChatProcessRoots().filter((chat) => agentIds.includes(chat.agentId));
+  const containers = agentIds.map((agentId) => {
+    try {
+      return endAgent(agentId);
+    } catch (error) {
+      logWarn('pty', `could not stop ${agentId}`, { error: String(error) });
+      return undefined;
+    }
+  });
+  const running = () =>
+    terminals.some((session) => sessions.get(session.agentId) === session) ||
+    chats.some((chat) => processRuns(chat.pid));
+  const deadline = Date.now() + STOP_DEADLINE_MS;
+  while (running() && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+  await Promise.all(containers);
 }
 
 /** Compare process groups because a pipeline can outlive its leader and a child
@@ -1778,14 +1861,13 @@ function buildDockerCredentialMounts(
   return mounts;
 }
 
-/**
- * Asynchronously stop a Docker container by name. Fire-and-forget — errors are
- * silently swallowed because the container may have already exited by the time
- * this is called.
- */
-function stopDockerContainer(name: string): void {
-  execFile('docker', ['stop', name], { timeout: 10_000 }, () => {
-    // Intentionally ignore errors: container may not exist or may have already stopped.
+/** Stops a Docker container by name, resolving once it has ended or did not in time. */
+function stopDockerContainer(name: string): Promise<void> {
+  return new Promise((resolve) => {
+    execFile('docker', ['stop', name], { timeout: 10_000 }, () => {
+      // Errors are ignored: the container may not exist or may have already stopped.
+      resolve();
+    });
   });
 }
 

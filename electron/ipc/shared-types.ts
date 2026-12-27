@@ -49,6 +49,8 @@ export interface ChangedFile {
   committed: boolean;
 }
 
+export type UncommittedFile = Pick<ChangedFile, 'path' | 'previous_path' | 'status'>;
+
 export interface CoverageMetricSummary {
   total: number;
   covered: number;
@@ -77,8 +79,14 @@ export interface CoverageSummary {
 export interface WorktreeStatus {
   /** Actual commits ahead of the requested base, including merges. Absent when unchecked or unreadable. */
   has_commits_ahead?: boolean;
+  /** Commits only the task's branch has, when asked for a task about to close whose worktree
+   *  is on another branch or on none. */
+  task_branch_commits?: number;
   has_committed_changes: boolean;
   has_uncommitted_changes: boolean;
+  /** The files behind `has_uncommitted_changes`, when asked for a task about to close: what goes
+   *  with its worktree. A moved file is there by both its names. Absent when unreadable. */
+  uncommitted_files?: UncommittedFile[];
   current_branch: string | null;
   /** Resolved base branch (explicit or detected main); null when the worktree
    *  is unreadable. */
@@ -180,9 +188,14 @@ export interface MergeStatus {
    *  Bringing the base in could not put them back cleanly. Absent when there
    *  are none and from older senders. */
   uncommitted_overlap?: string[];
+  /** Files in the task's worktree that Git does not track and bringing the
+   *  base in would overwrite, which it does without a word. Absent when there
+   *  are none and from older senders. */
+  ignored_overlap?: IgnoredOverlap;
   /** Uncommitted changes in the checkout the merge runs in, and those of them
    *  the merge changes too. A merge sets the first aside and refuses the
-   *  second. Absent when that checkout is clean or was not asked about. */
+   *  second. Absent when that checkout is clean, with no ignored file in the
+   *  merge's way, or was not asked about. */
   target_uncommitted?: MergeTargetChanges;
   /** The base has commits on neither its upstream nor this branch, and is
    *  behind its upstream. Absent otherwise and from older senders. */
@@ -221,10 +234,20 @@ export interface BaseUpstreamDivergence {
   differing_files: string[];
 }
 
+/** The ignored files that each way to bring the base in would overwrite. A folder of them ends with a slash. */
+export interface IgnoredOverlap {
+  rebase: string[];
+  /** None that a rebase would not, but maybe fewer: it also goes to what comes in between. */
+  merge: string[];
+}
+
 export interface MergeTargetChanges {
   path: string;
   files: string[];
   overlap: string[];
+  /** Files there that Git ignores and the merge would overwrite, so it refuses. A folder of them
+   *  ends with a slash. */
+  ignored?: string[];
   /**
    * Why a merge never stashes these changes, whichever files they are in: a Docker
    * agent can write the checkout, a merge, rebase, cherry-pick or revert is under way
@@ -243,14 +266,35 @@ export interface RemoteDivergence {
 export interface DeleteTaskResult {
   /** Set when the project's teardown script did not pass; the worktree was removed anyway. */
   teardownWarning?: string;
+  /**
+   * Why a merged task's worktree and branch are still there, a sentence each: they hold
+   * work the merge does not. Its agents were stopped to find out. Closing a task never sets it.
+   */
+  kept?: string[];
+  /** Why a merged task's worktree or branch could not be removed. Closing a task fails instead. */
+  removalWarning?: string;
 }
 
 export interface MergeResult {
   main_branch: string;
   lines_added: number;
   lines_removed: number;
+  /** The task's commit that was merged; what its branch has beyond it is not in the merge. */
+  merged_head: string;
+  /** Why the task's worktree and branch cannot go, a sentence each: they hold work the merge
+   *  does not. */
+  kept?: string[];
   /** Set when the merge went through but something around it did not. */
   warning?: string;
+}
+
+/** Work in a task's worktree that a merge does not take, as the user was told of it when they
+ *  chose to remove the worktree. */
+export interface ShownWork {
+  /** Uncommitted files. */
+  files: string[];
+  /** What `describeNestedWork` says about repositories inside it. */
+  repositories: string[];
 }
 
 /**
@@ -268,6 +312,23 @@ export interface NestedRepo {
   name: string;
   /** Checked-out branch, or `HEAD` when detached. */
   branch: string;
+  /** Behind a symlink: it lives elsewhere and outlasts the worktree. */
+  linked?: boolean;
+}
+
+/** A repository inside a worktree with work that goes when the worktree is deleted. */
+export interface NestedWork {
+  /** Its folder in the worktree. */
+  path: string;
+  /** The repository around it tracks which of its commits is checked out. */
+  submodule?: boolean;
+  /** How many of its commits no remote has, how many stashes it holds, and its uncommitted files;
+   *  null when git could not tell, or may not run there. */
+  work: {
+    commits: number;
+    stashes: number;
+    files: UncommittedFile[];
+  } | null;
 }
 
 export interface FileDiffResult {
@@ -612,12 +673,6 @@ export interface ResourceSnapshot {
   sampledAt: number;
 }
 
-export interface TaskCpuLimitStatus {
-  enabled: boolean;
-  percent: number;
-  error?: string;
-}
-
 export type UpdatePhase =
   | 'unsupported'
   | 'idle'
@@ -626,6 +681,7 @@ export type UpdatePhase =
   | 'available'
   | 'downloading'
   | 'downloaded'
+  | 'installing'
   | 'error';
 
 export interface UpdateStatus {

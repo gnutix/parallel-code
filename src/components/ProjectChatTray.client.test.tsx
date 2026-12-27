@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { produce } from 'solid-js/store';
 import { setStore, store } from '../store/core';
+import { setProjectChatOpenOnPage } from '../store/project-chat';
 import {
   projectChatRendered,
   projectChatBlocker,
@@ -22,6 +23,10 @@ import type { Agent, Task } from '../store/types';
 import { ProjectChatTray } from './ProjectChatTray';
 import { AgentChatView } from './AgentChatView';
 import { composerMemoryFor } from './chat/composer-memory';
+import {
+  closeProjectChatSettings,
+  projectChatSettingsOpen,
+} from '../store/project-chat-settings-dialog';
 import { flagProjectChatDecision, resetProjectChatDecisions } from '../store/project-chat-decision';
 
 vi.mock('../lib/ipc', () => ({
@@ -43,7 +48,7 @@ function button(name: string): HTMLButtonElement {
   return found;
 }
 
-/** The main process, asked only for the project memory, which holds nothing yet. */
+/** The main process, asked for the project memory by a sent prompt; it holds nothing yet. */
 const emptyMemory = async (channel: string) =>
   channel === IPC.MemoryRead ? { entries: [], staleness: {} } : undefined;
 
@@ -404,7 +409,7 @@ it('lists the user’s messages above a terminal, to send on or discard once the
   ]);
 });
 
-it('inserts a suggested answer as a draft without sending or replacing other input', () => {
+it('sends a suggested answer at once, but never past what the user has typed', () => {
   chatAgent('running');
   const id = 'kanban-agent-proj';
   setStore('projects', 0, { projectChatOutbox: undefined, projectChatReports: undefined });
@@ -414,11 +419,16 @@ it('inserts a suggested answer as a draft without sending or replacing other inp
   setStore('tasks', id, 'promptDraft', 'My answer');
   expect(button('API').disabled).toBe(true);
   setStore('tasks', id, 'promptDraft', undefined);
+  // The buttons came just now, maybe under a click meant for the prompt box.
+  button('API').dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+  );
+  expect(store.projects[0]?.projectChatOutbox).toBeUndefined();
   button('API').click();
-  expect(store.tasks[id].prefillPrompt).toBe('API');
+  button('Docs').click();
+  expect(store.tasks[id].prefillPrompt).toBeUndefined();
+  expect(store.projects[0]?.projectChatOutbox).toMatchObject([{ kind: 'typed', text: 'API' }]);
   expect(button('Docs').disabled).toBe(true);
-  // The tray reads the project memory when it opens; nothing else goes out.
-  expect(vi.mocked(invoke).mock.calls.map(([channel]) => channel)).toEqual([IPC.MemoryRead]);
 });
 
 it('offers to keep Project chat running while the outbox waits for it to start', () => {
@@ -473,6 +483,7 @@ function startedByChat(): void {
     name: 'Fix login',
     projectId: 'proj',
     agentIds: [],
+    shellAgentIds: [],
     createdByTaskId: 'kanban-agent-proj',
   } as unknown as Task);
 }
@@ -484,7 +495,7 @@ it('does not offer approving first while confirming is on, as it is by default',
   expect(host.querySelector('section')).toBeNull();
 });
 
-it('offers to approve tasks first after Project chat started one on its own', async () => {
+it('leads to the setting after Project chat started a task on its own', () => {
   setStore('projects', 0, {
     projectChatOutbox: undefined,
     projectChatReports: undefined,
@@ -495,19 +506,12 @@ it('offers to approve tasks first after Project chat started one on its own', as
 
   startedByChat();
   expect(host.textContent).toContain('Project chat started “Fix login” on its own.');
-  vi.mocked(invoke).mockResolvedValueOnce(undefined);
-  button('Approve tasks you didn’t ask for?').click();
-  // The main process applies the policy before the setting shows.
-  expect(vi.mocked(invoke)).toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({ policy: expect.objectContaining({ confirmTasks: true }) }),
-  );
-  // On is the default, so nothing is stored for it.
-  await vi.waitFor(() => expect(store.projects[0]?.projectChat).toBeUndefined());
-  expect(host.querySelector('section')).toBeNull();
+  button('Change this…').click();
+  expect(projectChatSettingsOpen()).toBe('proj');
+  closeProjectChatSettings();
 });
 
-it('hides the approve-first offer for the project once dismissed', () => {
+it('hides such notices for the project once dismissed', () => {
   setStore('projects', 0, {
     projectChatOutbox: undefined,
     projectChatReports: undefined,
@@ -515,7 +519,7 @@ it('hides the approve-first offer for the project once dismissed', () => {
   });
   dispose = render(() => <ProjectChatTray projectId="proj" />, host);
   startedByChat();
-  button('Hide “Approve tasks you didn’t ask for?” for this project').click();
+  button('Hide such notices for this project').click();
   expect(store.projects[0]?.projectChat).toEqual({
     confirmTasks: false,
     confirmTasksHintHidden: true,
@@ -591,7 +595,10 @@ it('does not offer approving first for a task the user started from a leftover c
   expect(host.querySelector('section')).toBeNull();
 });
 
-it('does not offer approving first for a task appearing while the user starts a card', () => {
+it.each([
+  ['the user starts a card', undefined],
+  ['one in line has its turn', 2],
+])('does not offer approving first for a task appearing while %s', (_case, queuedAt) => {
   setStore('projects', 0, {
     projectChatOutbox: undefined,
     projectChatReports: undefined,
@@ -610,6 +617,7 @@ it('does not offer approving first for a task appearing while the user starts a 
         createdAt: 1,
         status: 'pending',
         requestId: 'request-b',
+        queuedAt,
       },
     ],
   } as unknown as Task);
@@ -633,6 +641,7 @@ it('opens a followed task from staged and queued reports without sending or disc
   startedByChat();
   setStore('taskOrder', ['task-1']);
   setStore('libraryProjectId', 'proj');
+  setProjectChatOpenOnPage('proj', true);
   setStore('projects', 0, 'projectChatReports', 'reports', 0, 'taskId', 'task-1');
   dispose = render(() => <ProjectChatTray projectId="proj" />, host);
   const label = '“Fix login” is waiting for an answer';
@@ -659,12 +668,34 @@ it('opens a followed task from staged and queued reports without sending or disc
   expect(store.projects[0]?.projectChatOutbox?.map((item) => item.kind)).toEqual(['schedule']);
 });
 
-it('folds only routine reports waiting for automatic delivery', () => {
+const quiet = () => host.querySelector<HTMLDetailsElement>('.project-chat-quiet');
+const card = (label: string) => host.querySelector(`.task-suggestion[aria-label="${label}"]`);
+
+it('keeps what goes to Project chat by itself on one quiet line, with the actions behind View', () => {
   setStore('projects', 0, 'projectChatReports', 'reports', (reports) => reports.slice(1));
   dispose = render(() => <ProjectChatTray projectId="proj" />, host);
-  expect(host.querySelector('details')?.open).toBe(false);
+  // A routine report, and a scheduled prompt that waits for the turn to end.
+  expect(quiet()?.querySelector('summary')?.textContent).toBe(
+    '2 updates go to Project chat by themselvesView',
+  );
+  expect(quiet()?.open).toBe(false);
+  expect(card('Task reports')).toBeNull();
+  expect(card('Waiting for Project chat')).toBeNull();
+  button('Discard Scheduled: Triage').click();
+  expect(quiet()?.querySelector('summary')?.textContent).toBe(
+    '1 task update goes to Project chat by itselfView',
+  );
+  button('Send').click();
+  expect(store.projects[0]?.projectChatReports).toBeUndefined();
+  expect(store.projects[0]?.projectChatOutbox?.map((item) => item.kind)).toEqual(['reports']);
+});
+
+it('opens the full box once task reports wait for the user', () => {
+  setStore('projects', 0, 'projectChatReports', 'reports', (reports) => reports.slice(1));
   setStore('projects', 0, 'projectChat', { autoSendReports: false });
-  expect(host.querySelector('details')?.open).toBe(true);
+  dispose = render(() => <ProjectChatTray projectId="proj" />, host);
+  expect((card('Task reports') as HTMLDetailsElement | null)?.open).toBe(true);
+  expect(card('Task reports')?.textContent).toContain('Task reports (1), not sent yet');
 });
 
 it('says staged reports are not sent without Send task reports automatically', () => {
@@ -688,7 +719,7 @@ it('shows staged reports for the user to send, and what waits for Project chat',
     'Task reports (2), sent within 10 minutes, or sooner with a report that needs a decision',
   );
   expect(host.textContent).toContain('“Fix login” is waiting for an answer');
-  expect(host.querySelector('details')?.open).toBe(true);
+  expect((card('Task reports') as HTMLDetailsElement | null)?.open).toBe(true);
   expect(host.textContent).toContain('Scheduled: Triage');
   button('Send').click();
   // Into the outbox, behind the scheduled prompt that waited first.
@@ -707,49 +738,4 @@ it('dismisses a staged batch and shows nothing once nothing waits', () => {
   button('Dismiss').click();
   expect(store.projects[0]?.projectChatReports).toBeUndefined();
   expect(host.querySelector('section')).toBeNull();
-});
-
-it('shows Project chat’s proposals as cards, with Start all once there are several', () => {
-  setStore('projects', 0, { projectChatOutbox: undefined, projectChatReports: undefined });
-  const proposal = (id: string, title: string) => ({
-    id,
-    title,
-    tldr: `${title}, in short.`,
-    prompt: `Do ${title}.`,
-    createdAt: 1,
-    status: 'pending' as const,
-    requestId: `request-${id}`,
-  });
-  setStore('tasks', 'kanban-agent-proj', {
-    id: 'kanban-agent-proj',
-    projectId: 'proj',
-    agentIds: [],
-    taskSuggestions: [proposal('suggestion_aaaaaaaa', 'Fix auth')],
-  } as unknown as Task);
-  dispose = render(() => <ProjectChatTray projectId="proj" />, host);
-  expect(host.querySelector('[aria-label="Proposed by Project chat: Fix auth"]')).not.toBeNull();
-  expect(host.textContent).toContain('Fix auth, in short.');
-  expect(host.textContent).not.toContain('Start all');
-
-  setStore('tasks', 'kanban-agent-proj', 'taskSuggestions', (list) => [
-    ...(list ?? []),
-    { ...proposal('suggestion_bbbbbbbb', 'Docs'), card: 'Write the guide' },
-  ]);
-  expect(host.textContent).toContain('2 proposed tasks');
-  // A task from a plan card names the card.
-  expect(
-    host.querySelector(
-      '[aria-label="Proposed by Project chat for the card “Write the guide”: Docs"]',
-    ),
-  ).not.toBeNull();
-  expect(button('Start all').disabled).toBe(false);
-
-  // Dismissed: answered, so its card goes.
-  const dismiss = [...host.querySelectorAll('button')].filter(
-    (b) => b.textContent?.trim() === 'Dismiss',
-  )[0];
-  dismiss?.click();
-  expect(store.tasks['kanban-agent-proj']?.taskSuggestions?.[0]?.status).toBe('dismissed');
-  expect(host.textContent).not.toContain('Start all');
-  setStore('tasks', 'kanban-agent-proj', undefined as unknown as Task);
 });

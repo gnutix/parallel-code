@@ -38,8 +38,9 @@ vi.mock('../store/kanban', () => ({ advanceKanbanCard: vi.fn(async () => undefin
 vi.mock('./close-after-pr-merge', () => ({ closeIfMergedClean: mocks.closeIfMergedClean }));
 
 const { setStore, store } = await import('../store/core');
-const { finishRequest, finishRuntime } = await import('../store/finish-request-state');
-const { mergeFinishRequest } = await import('./finish-request-merge');
+const { finishRequest, finishRuntime, finishView } = await import('../store/finish-request-state');
+const { runTaskGit } = await import('../store/task-git');
+const { cancelFinishMerge, mergeFinishRequest } = await import('./finish-request-merge');
 
 const SHA = 'abc1234def5678';
 const PR_URL = 'https://github.com/acme/app/pull/7';
@@ -99,7 +100,7 @@ beforeEach(() => {
         : undefined,
   );
   mocks.searchTaskPrs.mockResolvedValue('done');
-  mocks.mergeTask.mockResolvedValue(undefined);
+  mocks.mergeTask.mockResolvedValue({});
   mocks.mergePullRequestForTask.mockResolvedValue(true);
   mocks.closeIfMergedClean.mockResolvedValue(true);
 });
@@ -110,6 +111,7 @@ describe('mergeFinishRequest locally', () => {
     expect(mocks.mergeTask).toHaveBeenCalledWith('t1', {
       cleanup: true,
       allowDirtyTarget: false,
+      expectedHead: SHA,
     });
     expect(finishRequest('t1')).toBeUndefined();
   });
@@ -129,7 +131,11 @@ describe('mergeFinishRequest locally', () => {
       target,
     });
     await mergeFinishRequest('t1', { setAside: true });
-    expect(mocks.mergeTask).toHaveBeenCalledWith('t1', { cleanup: true, allowDirtyTarget: true });
+    expect(mocks.mergeTask).toHaveBeenCalledWith('t1', {
+      cleanup: true,
+      allowDirtyTarget: true,
+      expectedHead: SHA,
+    });
     expect(finishRequest('t1')).toBeUndefined();
   });
 
@@ -152,6 +158,16 @@ describe('mergeFinishRequest locally', () => {
     );
   });
 
+  it('never merges over a file that git ignores there, though the user asked to set edits aside', async () => {
+    target = { path: '/repo', files: ['b.txt'], overlap: [], ignored: ['docs/plan.md'] };
+    await mergeFinishRequest('t1', { setAside: true });
+    expect(mocks.mergeTask).not.toHaveBeenCalled();
+    expect(finishRuntime('t1').note).toBe(
+      'This merge would overwrite files in /repo that Git ignores: docs/plan.md. ' +
+        'Git has no copy of them. Move them elsewhere first.',
+    );
+  });
+
   it('stops an automatic merge on edits in the main checkout and takes back the approval', async () => {
     setStore('tasks', 't1', 'finishRequest', request(true));
     target = { path: '/repo', files: ['notes.txt'], overlap: [] };
@@ -167,6 +183,7 @@ describe('mergeFinishRequest locally', () => {
     expect(mocks.mergeTask).toHaveBeenCalledWith('t1', {
       cleanup: false,
       allowDirtyTarget: false,
+      expectedHead: SHA,
     });
   });
 
@@ -176,6 +193,7 @@ describe('mergeFinishRequest locally', () => {
     expect(mocks.mergeTask).toHaveBeenCalledWith('t1', {
       cleanup: false,
       allowDirtyTarget: false,
+      expectedHead: SHA,
     });
   });
 
@@ -183,10 +201,89 @@ describe('mergeFinishRequest locally', () => {
     setStore('tasks', 't1', 'finishRequest', { ...request(), closes: [12, 13] });
     await mergeFinishRequest('t1');
     expect(finishRuntime('t1')).toEqual({});
-    expect(mocks.showNotification).toHaveBeenCalledWith(
-      'Merged Thing. Close by hand: #12, #13',
-      expect.anything(),
+    // With the merge's own notice, as a second one would take its place.
+    expect(mocks.mergeTask).toHaveBeenCalledWith(
+      't1',
+      expect.objectContaining({ note: 'Close by hand: #12, #13.' }),
     );
+    expect(mocks.showNotification).not.toHaveBeenCalled();
+  });
+
+  it('merges nothing once cancelled, also when git was not asked yet', async () => {
+    let found = (_result: string) => {};
+    mocks.searchTaskPrs.mockReturnValue(new Promise((resolve) => (found = resolve)));
+    setStore('tasks', 't1', 'finishRequest', request(true));
+    const merging = mergeFinishRequest('t1', { unattended: true });
+    cancelFinishMerge('t1');
+    expect(finishRuntime('t1')).toMatchObject({ merging: true, cancelling: true });
+    found('done');
+    await merging;
+    expect(mocks.mergeTask).not.toHaveBeenCalled();
+    // Asked for, so no failure; and an approval that stood would merge it again at once.
+    expect(finishRuntime('t1')).toEqual({ note: 'Merge cancelled; nothing was merged.' });
+    expect(finishRequest('t1')?.userApproved).toBe(false);
+  });
+
+  it('merges nothing by itself once cancelled, also when something else fails first', async () => {
+    let found = (_result: string) => {};
+    mocks.searchTaskPrs.mockReturnValue(new Promise((resolve) => (found = resolve)));
+    // The user had approved it for once its checks pass, and then clicked "Merge anyway".
+    setStore('tasks', 't1', 'finishRequest', request(true));
+    const merging = mergeFinishRequest('t1');
+    cancelFinishMerge('t1');
+    found('failed');
+    await merging;
+    expect(finishRuntime('t1')).toEqual({
+      note: 'GitHub could not be asked whether this branch has a pull request.',
+      failed: true,
+    });
+    expect(finishRequest('t1')?.userApproved).toBe(false);
+  });
+
+  it('stops git, and says so when more than the merge has to be told', async () => {
+    let fail = (_error: Error) => {};
+    mocks.mergeTask.mockImplementation(() =>
+      runTaskGit(
+        { id: 't1', worktreePath: '/repo/.worktrees/task/t1' },
+        'merge',
+        () => new Promise((_resolve, reject) => (fail = reject)),
+      ),
+    );
+    mocks.invoke.mockImplementation(async (channel: string) =>
+      channel === IPC.GetChangeScan
+        ? { headSha, dirty: false, files: [{ path: 'a.ts' }], flags: [] }
+        : channel === IPC.CancelMerge || undefined,
+    );
+    // The user had approved it for once its checks pass, and then clicked "Merge anyway".
+    setStore('tasks', 't1', 'finishRequest', request(true));
+    const merging = mergeFinishRequest('t1');
+    await vi.waitFor(() => expect(mocks.mergeTask).toHaveBeenCalled());
+    cancelFinishMerge('t1');
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC.CancelMerge, {
+      worktreePath: '/repo/.worktrees/task/t1',
+    });
+    const left = 'Merge cancelled; nothing was merged. Your changes are in a stash.';
+    fail(new Error(left));
+    await merging;
+    expect(finishRuntime('t1')).toEqual({ note: left, failed: true });
+    expect(finishRequest('t1')?.userApproved).toBe(false);
+  });
+
+  it('shows a merge that the Finish dialog began, and can stop it', async () => {
+    let end = () => {};
+    const task = { id: 't1', worktreePath: '/repo/.worktrees/task/t1' };
+    const merging = runTaskGit(
+      task,
+      'merge',
+      () => new Promise<void>((resolve) => (end = resolve)),
+    );
+    expect(finishView('t1')?.kind).toBe('merging');
+    mocks.invoke.mockResolvedValue(true);
+    cancelFinishMerge('t1');
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC.CancelMerge, { worktreePath: task.worktreePath });
+    end();
+    await merging;
+    expect(finishView('t1')?.kind).not.toBe('merging');
   });
 
   it('merges nothing after a new commit, and says why on the card', async () => {
@@ -290,6 +387,16 @@ it('never merges locally past a pull request opened since the last probe', async
   expect(mocks.mergePullRequestForTask).not.toHaveBeenCalled();
 });
 
+it.each(['failed', 'logged-out'])(
+  'never merges locally while GitHub cannot say whether there is a pull request: %s',
+  async (search) => {
+    mocks.searchTaskPrs.mockResolvedValue(search);
+    await mergeFinishRequest('t1');
+    expect(mocks.mergeTask).not.toHaveBeenCalled();
+    expect(finishRuntime('t1').note).toContain('GitHub could not be asked');
+  },
+);
+
 it('never merges a pull request found only now, before the card waited for its checks', async () => {
   mocks.searchTaskPrs.mockImplementation(async () => {
     setStore('tasks', 't1', 'prUrl', PR_URL);
@@ -299,5 +406,5 @@ it('never merges a pull request found only now, before the card waited for its c
   await mergeFinishRequest('t1');
   expect(mocks.mergePullRequestForTask).not.toHaveBeenCalled();
   expect(mocks.mergeTask).not.toHaveBeenCalled();
-  expect(finishRuntime('t1').note).toBe('PR #7 was opened since; Merge waits for its checks.');
+  expect(finishRuntime('t1').note).toBe('PR #7 was opened since; Merge PR waits for its checks.');
 });

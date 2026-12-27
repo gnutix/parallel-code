@@ -110,6 +110,7 @@ export {
   toggleNewTaskPanel,
   retryTeleportInRepo,
   startProjectTask,
+  setTaskProjectFilter,
 } from './navigation';
 export {
   registerFocusFn,
@@ -128,11 +129,15 @@ export {
   isPanelFocusedPrefix,
   focusSidebar,
   unfocusSidebar,
+  leaveSidebar,
+  placeLostKeyboard,
+  clearSidebarRow,
   unfocusPlaceholder,
-  focusBoardSidePanel,
+  focusDraftOrTask,
   isSideColumnPanel,
   samePanelKindIn,
   switchTaskKeepingPanel,
+  foldSidebarRow,
   navigateRow,
   navigateColumn,
   navigateTask,
@@ -161,10 +166,13 @@ export {
   setVoiceToursEnabled,
   setVoiceSpeed,
   toggleFocusMode,
+  setTilesEnabled,
+  focusCoversView,
   toggleTaskFocusMode,
   workspaceView,
   setWorkspaceView,
   switchWorkspaceView,
+  switchOutOfFocus,
   workspaceViewTransitionTypes,
   toggleBoardView,
   setTaskSplitMode,
@@ -175,6 +183,7 @@ export {
   setAppearanceMode,
   setLightTheme,
   setDarkTheme,
+  showTheme,
   saveCustomTheme,
   deleteCustomTheme,
   setAutoTrustFolders,
@@ -188,14 +197,14 @@ export {
   setTaskSideCollapsed,
   setBriefModel,
   setReviewGuidance,
-  setShowSidebarTips,
   setShowSidebarProgress,
   setShowUsageAsUsed,
   setSidebarNeedsInputFirst,
   setArchivedChildrenShown,
   setProjectTasksCollapsed,
-  setProjectsCollapsed,
-  setWorkspaceToolsCollapsed,
+  setDocumentsCollapsed,
+  setSidebarHidesIdleProjects,
+  setRestingTasksShown,
   setFontSmoothing,
   setDesktopNotificationsEnabled,
   setKeepCommitTimes,
@@ -257,7 +266,7 @@ export type { WorkspaceView } from './ui';
 export { setShellLayoutOverride, setTaskShellAutoLayout, getTaskShellLayout } from './shell-layout';
 export { isTaskUnread, noteAgentTerminalInput } from './agentHookStatus';
 export type { TaskAgentHookStatus } from './agentHookStatus';
-export { showNotification, clearNotification, notificationAction } from './notification';
+export { showNotification } from './notification';
 export {
   startPrChecksSubscription,
   getPrChecks,
@@ -392,7 +401,7 @@ export {
   removeCard,
   saveCard,
 } from './cards';
-export { allProjectChecks, draftCard } from './card-layout';
+export { allProjectChecks, draftCard, projectCheck } from './card-layout';
 export { cardTaskState, refreshBranchFacts } from './app-facts';
 export { cardCheck, getCheckCardRun, runCheckCard, runFinishCheckCards } from './card-checks';
 export { getModelCardRun, runFinishCards, runModelCard, updateModelCards } from './card-models';

@@ -5,7 +5,7 @@ import { ProjectChatHost } from './components/ProjectChatHost';
 import { TaskBoard } from './components/TaskBoard';
 import { openBesideBoard } from './store/board-side-panel';
 import { navigateBoard, navigateBoardTask } from './components/task-board-keys';
-import { cycleBack, cycleForward } from './components/task-cycle';
+import { cancelCycle, cycle, cycleBack, cycleForward } from './components/task-cycle';
 import { TaskCycleList } from './components/TaskCycleList';
 import {
   BoardSidePanelClose,
@@ -15,10 +15,10 @@ import {
   closeSidePanel,
 } from './components/BoardSidePanel';
 import {
-  boardCoversWorkspace,
   boardShown,
   boardSidePanelOpen,
   closeBoard,
+  closeProjectPages,
   documentFocused,
   projectPageOpen,
   sidebarShown,
@@ -26,7 +26,12 @@ import {
 } from './store/project-pages';
 import { boardChatHasFocus, boardChatOpen, closeBoardChat } from './store/board-chat';
 import { closeProjectThread, syncThreadWithActive } from './store/project-thread';
-import { projectThreadId, threadBeside, threadReplacesPage } from './store/project-thread-view';
+import {
+  projectThreadId,
+  threadBeside,
+  threadReplacesPage,
+  workspaceCovered,
+} from './store/project-thread-view';
 import '@xterm/xterm/css/xterm.css';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
@@ -50,7 +55,6 @@ import {
   on,
 } from 'solid-js';
 import { invoke } from './lib/ipc';
-import { NOTIFICATION_ERROR_MS, showNotification } from './store/notification';
 import { IPC } from '../electron/ipc/channels';
 import { appWindow } from './lib/window';
 import { startWindowVisibilityTracking } from './lib/windowVisibility';
@@ -58,21 +62,42 @@ import { choice } from './lib/dialog';
 import { CLOSE_DIALOG_BUTTONS, resolveCloseChoice } from './lib/close-decision';
 import { resolvePanelCloseTarget } from './store/close-target';
 import { Sidebar } from './components/Sidebar';
+import { SidebarRail } from './components/SidebarRail';
 import { TilingLayout } from './components/TilingLayout';
+import { AppNotice } from './components/AppNotice';
 import { HelpDialog } from './components/HelpDialog';
 import { HtmlPageViewer } from './components/HtmlPageViewer';
-import { IdeaDialog, toggleIdeaDialog } from './components/IdeaDialog';
-import { PromptPeek } from './components/PromptPeek';
+import { CrashBoundary } from './components/CrashBoundary';
+import {
+  IdeaDialog,
+  closeIdeaDialog,
+  ideaDialogOpen,
+  toggleIdeaDialog,
+} from './components/IdeaDialog';
+import { PromptPeek, closePromptPeek } from './components/PromptPeek';
+import {
+  RecentMessages,
+  closeRecentMessages,
+  showRecentMessages,
+} from './components/RecentMessages';
 import { syncAttentionBadge } from './lib/attention-badge';
-import { SnoozeUntilTaskDialog } from './components/SnoozeUntilTaskDialog';
+import { SnoozeUntilTaskDialog, closeSnoozeUntilTask } from './components/SnoozeUntilTaskDialog';
 import { TaskSwitcher } from './components/TaskSwitcher';
+import {
+  PaletteDialogs,
+  closePaletteDialogs,
+  favoriteChatEntries,
+  paletteEntries,
+} from './components/palette-entries';
+import { canCreateTaskPr, canFinishTask } from './components/task-context-menu';
+import { TooltipLayer } from './components/TooltipLayer';
 import { SettingsDialog } from './components/SettingsDialog';
 import { WindowTitleBar } from './components/WindowTitleBar';
 import { MacTitleBar } from './components/MacTitleBar';
 import { UsageStatusBar } from './components/UsageStatusBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { CardChangeRequest } from './components/cards/CardChangeRequest';
-import { linkButtonStyle, theme } from './lib/theme';
+import { theme } from './lib/theme';
 import * as log from './lib/log';
 import {
   store,
@@ -102,8 +127,6 @@ import {
   sendActivePrompt,
   spawnShellForTask,
   closeShell,
-  clearNotification,
-  notificationAction,
   setWindowState,
   createTerminal,
   closeTerminal,
@@ -111,16 +134,16 @@ import {
   validateProjectPaths,
   setPlanContent,
   setDockerAvailable,
-  switchWorkspaceView,
+  switchOutOfFocus,
+  focusCoversView,
   toggleBoardView,
   workspaceView,
-  workspaceViewTransitionTypes,
-  toggleFocusMode,
   initMCPListeners,
   markTaskMcpPending,
   applyTaskMcpLaunchResult,
   markTaskMcpError,
   getProject,
+  placeLostKeyboard,
   triggerAction,
 } from './store/store';
 import { toggleGitHubIssues } from './store/github-issues-target';
@@ -132,6 +155,7 @@ import { isGitHubUrl } from './lib/github-url';
 import { isClaudeSessionUrl } from './lib/claude-session-url';
 import { withLinkScheme } from './lib/dropped-link';
 import { getDeepActiveElement } from './lib/dom-focus';
+import { onKeyboardLost } from './lib/focus-restore';
 import { HoldToQuit } from './components/HoldToQuit';
 import type { PersistedWindowState } from './store/types';
 import {
@@ -147,6 +171,7 @@ import {
   dismissMigrationBanner,
 } from './store/keybindings';
 import { switcherActions } from './lib/switcher-actions';
+import { followWindowWidth } from './store/narrow-window';
 import { openItemName } from './store/navigation';
 import { setupAutosave } from './store/autosave';
 import { closeVizSidePanel, toggleVisualizations, vizSidePanelOpen } from './store/visualizations';
@@ -156,7 +181,7 @@ import { applyAppearanceMode, markCustomThemesReady, loadCustomThemes } from './
 import { isMac } from './lib/platform';
 import { createCtrlWheelZoomHandler } from './lib/wheelZoom';
 import { redrawAllTerminals } from './lib/terminalFitManager';
-import { withViewTransition, withoutViewTransition } from './lib/viewTransition';
+import { withoutViewTransition } from './lib/viewTransition';
 import { isOnDocumentFrame } from './lib/document-frame';
 import { isDocumentAgentTaskId } from './documents/agent-task';
 import { isHiddenAgentTaskId } from './documents/task-id';
@@ -168,7 +193,9 @@ import {
   initDocumentListeners,
   setDocumentComposerDraft,
   setDocumentSelection,
+  documentFocusEscapes,
   switchOutOfDocumentFocus,
+  switchToFocus,
 } from './documents/store';
 import { startTransientQuickEdits } from './documents/transient-quick-edit';
 import {
@@ -183,6 +210,7 @@ import { startSuperProductivitySync, startSpOpenListener } from './store/store';
 import { isTaskBackgrounded, startBackgroundTaskWatcher } from './store/background-tasks';
 import { startTurnWatcher } from './store/turn-watcher';
 import { startKeepWarm } from './store/keep-warm';
+import { closeHtmlPage, viewedHtmlPage } from './store/html-page';
 import { showPlanTasks, startKanbanAutomation } from './store/kanban';
 import { startPrChecksSubscription } from './store/pr-checks';
 import { startPrBabysitWatcher } from './store/pr-babysit';
@@ -191,15 +219,19 @@ import { restartApp, startUpdateSubscription } from './store/updates';
 import { isStaleBuildError } from './lib/stale-build';
 import { startRemoteTaskHandlers } from './store/remoteTaskHandler';
 import { startScheduleRunner } from './store/schedules';
+import { startTaskQueueRunner } from './store/task-queue-runner';
+import { startMergedTaskCloser } from './components/close-merged-tasks';
+import { startWhenDoneRunner } from './components/start-when-done';
 import { startRemoteStatusSync } from './store/remoteStatusSync';
 import { startAgentHookStatusListener } from './store/agentHookStatus';
 import { startAgentBackgroundWorkListener } from './store/agent-background-work';
 import { applyPlanContent } from './store/canvas';
 import { startBackgroundChecks } from './store/background-checks';
+import { startTaskOutOfMemoryListener } from './store/task-out-of-memory';
 import { startPreviousTaskTracker } from './store/previous-task';
 import { startTaskVisitTracker } from './store/task-visits';
 import type { PlanContentMessage } from './store/canvas';
-import { CircleCheckIcon, GitHubMarkIcon, SyncIcon } from './components/icons';
+import { GitHubMarkIcon, SyncIcon } from './components/icons';
 
 const ThinkingSpace = lazy(() =>
   import('./components/thinking/ThinkingSpace').then((m) => ({ default: m.ThinkingSpace })),
@@ -275,9 +307,11 @@ function App() {
   const [taskSwitcherOpen, setTaskSwitcherOpen] = createSignal(false);
   const [stateLoaded, setStateLoaded] = createSignal(false);
   const [stateRestored, setStateRestored] = createSignal(false);
+  // Set when the saved state could not be opened. Running on without it would show no
+  // projects, and nothing done from there would be saved.
+  const [stateError, setStateError] = createSignal<unknown>();
   // A new install sees only the welcome screen, whatever view is selected; and
-  // nothing flashes up before the saved state says whether it is one. An
-  // unreadable state is no first run: its projects would not be saved.
+  // nothing flashes up before the saved state says whether it is one.
   const welcome = () => stateRestored() && store.projects.length === 0;
   // The welcome screen hides the workspace; only shortcuts that open their own UI work there.
   const fitsScreen = (binding: { action?: string }) =>
@@ -288,13 +322,20 @@ function App() {
     !projectPageOpen() && store.tasks[id] !== undefined && !isHiddenAgentTaskId(id);
   // Filled in on mount; the switcher only runs actions after that.
   let actionHandlers: Record<string, (e: KeyboardEvent) => void> = {};
+  const paletteTask = () => {
+    const id = store.activeTaskId;
+    return id !== null && listedTask(id) ? store.tasks[id] : undefined;
+  };
   // The same actions the shortcuts reach right now, unbound ones included,
   // less those whose handler would do nothing without an active item.
   const paletteActions = createMemo(() => {
     const id = store.activeTaskId;
+    const task = paletteTask();
     return switcherActions(allBindings().filter(fitsScreen), {
       activeName: id && !projectPageOpen() ? openItemName(id) : null,
-      taskActive: id !== null && listedTask(id),
+      taskActive: task !== undefined,
+      canFinish: task !== undefined && canFinishTask(task),
+      canCreatePr: task !== undefined && canCreateTaskPr(task),
       documentOpen: store.activeDocumentProjectId !== null && isDocumentAgentTaskId(id),
     });
   });
@@ -426,6 +467,9 @@ function App() {
     applyAppearanceMode();
   });
 
+  followWindowWidth();
+  onKeyboardLost(placeLostKeyboard);
+
   // Sync theme to <html> so Portal content (dialogs, tooltips) inherits CSS variables.
   // data-look always holds the base preset so structural rules (islands, workbench, etc.)
   // continue to apply. data-custom-theme overlays color variables when a custom theme is active.
@@ -482,22 +526,9 @@ function App() {
     const stopAgentHookStatusListener = startAgentHookStatusListener();
     const stopAgentBackgroundWorkListener = startAgentBackgroundWorkListener();
     const stopBackgroundChecks = startBackgroundChecks();
+    const stopTaskOutOfMemoryListener = startTaskOutOfMemoryListener();
     const stopPreviousTaskTracker = startPreviousTaskTracker();
     const stopTaskVisitTracker = startTaskVisitTracker();
-    onCleanup(
-      window.electron.ipcRenderer.on(IPC.TaskCpuLimitFailed, (status: unknown) => {
-        if (
-          status &&
-          typeof status === 'object' &&
-          'error' in status &&
-          typeof status.error === 'string'
-        ) {
-          showNotification(`Task CPU limit turned off. ${status.error}`, {
-            durationMs: NOTIFICATION_ERROR_MS,
-          });
-        }
-      }),
-    );
     // Listen for plan content pushed from backend plan watcher
     const offPlanContent = window.electron.ipcRenderer.on(IPC.PlanContent, (data: unknown) => {
       if (!data || typeof data !== 'object') return;
@@ -561,10 +592,14 @@ function App() {
     );
     try {
       await loadState();
-    } finally {
-      setStateRestored(isStateLoaded());
-      setStateLoaded(true);
+      if (!isStateLoaded()) throw new Error('They were not saved in a form this version knows.');
+    } catch (err) {
+      log.error('persistence', 'Could not open the saved state', err);
+      setStateError(err);
+      return;
     }
+    setStateRestored(true);
+    setStateLoaded(true);
     const stopTransientQuickEdits = startTransientQuickEdits();
     const themesLoaded = await loadCustomThemes();
     // Only unlock slot-ID sanitization when the IPC call succeeded. On failure
@@ -615,7 +650,7 @@ function App() {
           })
           .catch((err) => {
             console.warn(`[MCP] Failed to restore MCP server for coordinator task ${taskId}:`, err);
-            markTaskMcpError(taskId, String(err));
+            markTaskMcpError(taskId, log.errMessage(err));
           }),
       );
     }
@@ -679,7 +714,7 @@ function App() {
           })
           .catch((err) => {
             console.warn(`[MCP] Failed to hydrate coordinated task ${taskId}:`, err);
-            markTaskMcpError(task.id, String(err));
+            markTaskMcpError(task.id, log.errMessage(err));
           }),
       );
     }
@@ -727,6 +762,9 @@ function App() {
     const stopAutoBabysitWatcher = startAutoBabysitWatcher();
     const stopUpdateSubscription = startUpdateSubscription();
     const stopRemoteTaskHandlers = startRemoteTaskHandlers();
+    const stopTaskQueueRunner = startTaskQueueRunner();
+    const stopMergedTaskCloser = startMergedTaskCloser();
+    const stopWhenDoneRunner = startWhenDoneRunner();
     const stopRemoteStatusSync = startRemoteStatusSync();
     const stopScheduleRunner = startScheduleRunner();
 
@@ -870,14 +908,14 @@ function App() {
       },
       createTerminal: (e) => {
         if (e.repeat) return;
-        // On the board the new terminal opens in its side panel, not the tiled view.
-        if (boardShown()) openBesideBoard(createTerminal);
+        // On the board, also under a page, the new terminal opens in its side panel.
+        if (store.boardView) openBesideBoard(createTerminal);
         else createTerminal();
       },
       newTask: () => withViewTransitionOffBoard(() => toggleNewTaskPanel(true)),
       addIdea: () => toggleIdeaDialog(),
       toggleSidebar: () => toggleSidebar(),
-      toggleFocusMode: () => switchWorkspaceView(workspaceView() === 'focus' ? 'tiles' : 'focus'),
+      toggleFocusMode: () => (workspaceView() === 'focus' ? switchOutOfFocus() : switchToFocus()),
       toggleBoardView: () => toggleBoardView(),
       toggleGitHubIssues: () => toggleGitHubIssues(),
       toggleProjectChat: () => toggleProjectChat(),
@@ -890,6 +928,7 @@ function App() {
       toggleHelp: () => toggleHelpDialog(),
       openTaskSwitcher: () => setTaskSwitcherOpen(true),
       toggleSettings: () => toggleSettingsDialog(),
+      showRecentMessages: () => showRecentMessages(),
       newThinkingTour: () => openThinkingSpace('new'),
       closeDialogs: () => {
         if (store.showVisualizations) {
@@ -916,7 +955,7 @@ function App() {
             setDocumentComposerDraft(null);
             return;
           }
-          if (documentFocused()) switchOutOfDocumentFocus();
+          if (documentFocused() && documentFocusEscapes()) switchOutOfDocumentFocus();
           return;
         }
         if (store.showHelpDialog) {
@@ -953,8 +992,8 @@ function App() {
         // toggleTaskFocusMode ignores a standalone terminal as the active item.
         // The new-task draft and project pages cover the focused task; leave it for
         // when they close rather than flipping it unseen.
-        if (store.focusMode && !store.showNewTaskPanel && !projectPageOpen()) {
-          withViewTransition(() => toggleFocusMode(false), workspaceViewTransitionTypes('tiles'));
+        if (store.focusMode && focusCoversView() && !store.showNewTaskPanel && !projectPageOpen()) {
+          switchOutOfFocus();
         }
       },
       zoomIn: () => adjustGlobalScale(1),
@@ -1011,11 +1050,15 @@ function App() {
       stopAutoBabysitWatcher();
       stopUpdateSubscription();
       stopRemoteTaskHandlers();
+      stopTaskQueueRunner();
+      stopMergedTaskCloser();
+      stopWhenDoneRunner();
       stopRemoteStatusSync();
       stopScheduleRunner();
       stopAgentHookStatusListener();
       stopAgentBackgroundWorkListener();
       stopBackgroundChecks();
+      stopTaskOutOfMemoryListener();
       stopPreviousTaskTracker();
       stopTaskVisitTracker();
       stopDocumentListeners();
@@ -1033,7 +1076,29 @@ function App() {
   return (
     <ErrorBoundary
       fallback={(err, reset) => {
-        const stale = isStaleBuildError(err);
+        const crash = isStaleBuildError(err)
+          ? {
+              title: 'Parallel Code was updated',
+              color: theme.fg,
+              text: 'A newer version was installed while the app was running. Restart to load it.',
+              action: 'Restart',
+              act: restartApp,
+            }
+          : stateError() !== undefined
+            ? {
+                title: 'Your projects and tasks could not be opened',
+                color: theme.error,
+                text: `Nothing was changed. ${log.errMessage(err)}`,
+                action: 'Reload',
+                act: () => location.reload(),
+              }
+            : {
+                title: 'Something went wrong',
+                color: theme.error,
+                text: String(err),
+                action: 'Reload',
+                act: reset,
+              };
         return (
           <div
             style={{
@@ -1053,10 +1118,10 @@ function App() {
               style={{
                 'font-size': '19px',
                 'font-weight': '600',
-                color: stale ? theme.fg : theme.error,
+                color: crash.color,
               }}
             >
-              {stale ? 'Parallel Code was updated' : 'Something went wrong'}
+              {crash.title}
             </div>
             <div
               style={{
@@ -1066,13 +1131,11 @@ function App() {
                 'word-break': 'break-word',
               }}
             >
-              {stale
-                ? 'A newer version was installed while the app was running. Restart to load it.'
-                : String(err)}
+              {crash.text}
             </div>
             <button
               class="btn-with-icon"
-              onClick={() => (stale ? restartApp() : reset())}
+              onClick={() => crash.act()}
               style={{
                 background: theme.controlBg,
                 border: `1px solid ${theme.border}`,
@@ -1084,7 +1147,7 @@ function App() {
               }}
             >
               <SyncIcon size={14} />
-              {stale ? 'Restart' : 'Reload'}
+              {crash.action}
             </button>
           </div>
         );
@@ -1115,12 +1178,19 @@ function App() {
           overflow: 'hidden',
         }}
       >
-        <Show when={!isMac}>
-          <WindowTitleBar bare={bare()} />
+        <Show when={stateError()}>
+          {(err) => {
+            throw err();
+          }}
         </Show>
-        <Show when={isMac}>
-          <MacTitleBar bare={bare()} />
-        </Show>
+        <CrashBoundary name="Title bar" place="bar">
+          <Show when={!isMac}>
+            <WindowTitleBar bare={bare()} />
+          </Show>
+          <Show when={isMac}>
+            <MacTitleBar bare={bare()} />
+          </Show>
+        </CrashBoundary>
         <Show when={!bare() && !store.keybindingMigrationDismissed}>
           <div
             class="keybinding-migration-notice"
@@ -1161,7 +1231,9 @@ function App() {
         </Show>
         {/* Waits for the shortcut notice, which sits in the same place. */}
         <Show when={!bare() && store.keybindingMigrationDismissed}>
-          <CardChangeRequest />
+          <CrashBoundary name="Card change request" place="bar">
+            <CardChangeRequest />
+          </CrashBoundary>
         </Show>
         <Show when={welcome()}>
           <WelcomeScreen />
@@ -1176,13 +1248,26 @@ function App() {
             'viz-side-open': vizSidePanelOpen(),
           }}
         >
-          <Show when={sidebarShown()}>
-            <Sidebar />
+          <Show
+            when={sidebarShown()}
+            fallback={
+              <Show when={!documentFocused()}>
+                <CrashBoundary name="Sidebar" width="240px">
+                  <SidebarRail />
+                </CrashBoundary>
+              </Show>
+            }
+          >
+            <CrashBoundary name="Sidebar" width="240px">
+              <Sidebar />
+            </CrashBoundary>
           </Show>
           <Show when={boardShown()}>
-            <Show when={store.kanbanProjectId} fallback={<TaskBoard />}>
-              <KanbanPage />
-            </Show>
+            <CrashBoundary name="Board" shows={store.kanbanProjectId} onClose={closeBoard}>
+              <Show when={store.kanbanProjectId} fallback={<TaskBoard />}>
+                <KanbanPage />
+              </Show>
+            </CrashBoundary>
           </Show>
           {/* Keep terminals mounted while a page or the board occupies the
               workspace; the board shows it as its side panel, and the
@@ -1212,12 +1297,7 @@ function App() {
               switchOutOfDocumentFocus();
             }}
             style={{
-              display:
-                !threadBeside() &&
-                !vizSidePanelOpen() &&
-                (projectPageOpen() || boardCoversWorkspace())
-                  ? 'none'
-                  : undefined,
+              display: workspaceCovered() ? 'none' : undefined,
               'flex-basis': sidePanel() ? boardSidePanelBasis() : undefined,
             }}
           >
@@ -1230,34 +1310,111 @@ function App() {
             </Show>
             <TilingLayout />
           </div>
-          <GitHubIssuesPage />
-          <LibraryPage />
+          <CrashBoundary
+            name="GitHub page"
+            shows={store.githubIssuesProjectId}
+            onClose={() => closeProjectPages({ keepBoard: true })}
+          >
+            <GitHubIssuesPage />
+          </CrashBoundary>
+          <CrashBoundary
+            name="Library"
+            shows={store.libraryProjectId}
+            onClose={() => closeProjectPages({ keepBoard: true })}
+          >
+            <LibraryPage />
+          </CrashBoundary>
         </main>
         <Show when={!bare()}>
-          <UsageStatusBar />
+          <CrashBoundary name="Status bar" place="bar">
+            <UsageStatusBar />
+          </CrashBoundary>
         </Show>
-        <IdeaDialog />
-        <HtmlPageViewer />
-        <PromptPeek />
-        <HelpDialog open={store.showHelpDialog} onClose={() => toggleHelpDialog(false)} />
-        <TaskCycleList />
-        <SnoozeUntilTaskDialog />
-        <TaskSwitcher
-          open={taskSwitcherOpen()}
+        <CrashBoundary
+          name="Idea dialog"
+          place="dialog"
+          shows={ideaDialogOpen()}
+          onClose={closeIdeaDialog}
+        >
+          <IdeaDialog />
+        </CrashBoundary>
+        <CrashBoundary
+          name="Page viewer"
+          place="dialog"
+          shows={viewedHtmlPage()}
+          onClose={closeHtmlPage}
+        >
+          <HtmlPageViewer />
+        </CrashBoundary>
+        <CrashBoundary name="Question view" place="dialog" onClose={closePromptPeek}>
+          <PromptPeek />
+        </CrashBoundary>
+        <CrashBoundary
+          name="Help"
+          place="dialog"
+          shows={store.showHelpDialog}
+          onClose={() => toggleHelpDialog(false)}
+        >
+          <HelpDialog open={store.showHelpDialog} onClose={() => toggleHelpDialog(false)} />
+        </CrashBoundary>
+        <CrashBoundary name="Recent messages" place="dialog" onClose={closeRecentMessages}>
+          <RecentMessages />
+        </CrashBoundary>
+        <CrashBoundary name="Task list" place="dialog" shows={cycle()} onClose={cancelCycle}>
+          <TaskCycleList />
+        </CrashBoundary>
+        <CrashBoundary name="Snooze dialog" place="dialog" onClose={closeSnoozeUntilTask}>
+          <SnoozeUntilTaskDialog />
+        </CrashBoundary>
+        <CrashBoundary name="Dialog" place="dialog" onClose={closePaletteDialogs}>
+          <PaletteDialogs />
+        </CrashBoundary>
+        <CrashBoundary
+          name="Task switcher"
+          place="dialog"
+          shows={taskSwitcherOpen()}
           onClose={() => setTaskSwitcherOpen(false)}
-          actions={paletteActions()}
-          // A fresh event: no handler sees auto-repeat from a palette pick.
-          onAction={(action) => actionHandlers[action]?.(new KeyboardEvent('keydown'))}
-        />
-        <SettingsDialog
-          open={store.showSettingsDialog}
+        >
+          <TaskSwitcher
+            open={taskSwitcherOpen()}
+            onClose={() => setTaskSwitcherOpen(false)}
+            actions={paletteActions()}
+            // A fresh event: no handler sees auto-repeat from a palette pick.
+            onAction={(action) => actionHandlers[action]?.(new KeyboardEvent('keydown'))}
+            moreActions={() => paletteEntries(paletteTask())}
+            favoriteChats={favoriteChatEntries}
+          />
+        </CrashBoundary>
+        <CrashBoundary
+          name="Settings"
+          place="dialog"
+          shows={store.showSettingsDialog}
           onClose={() => toggleSettingsDialog(false)}
-        />
+        >
+          <SettingsDialog
+            open={store.showSettingsDialog}
+            onClose={() => toggleSettingsDialog(false)}
+          />
+        </CrashBoundary>
         <Show when={store.thinkingSpace}>
-          {(mode) => <ThinkingSpace mode={mode()} onClose={() => openThinkingSpace(null)} />}
+          {(mode) => (
+            <CrashBoundary
+              name="Thinking space"
+              place="dialog"
+              onClose={() => openThinkingSpace(null)}
+            >
+              <ThinkingSpace mode={mode()} onClose={() => openThinkingSpace(null)} />
+            </CrashBoundary>
+          )}
         </Show>
         <Show when={store.showVisualizations}>
-          <VisualizationsOverlay onClose={() => toggleVisualizations(false)} />
+          <CrashBoundary
+            name="Visualizations"
+            place="dialog"
+            onClose={() => toggleVisualizations(false)}
+          >
+            <VisualizationsOverlay onClose={() => toggleVisualizations(false)} />
+          </CrashBoundary>
         </Show>
         <Show when={showDropOverlay()}>
           <DropOverlay />
@@ -1268,58 +1425,12 @@ function App() {
         <Show when={isMac && closeHandlerReady()}>
           <HoldToQuit />
         </Show>
-        {/* The live region stays mounted: screen readers announce changes to
-            an existing region, not a region that appears with its text. */}
-        <div role="status" aria-live="polite">
-          <Show when={store.notification}>
-            <div
-              class="app-notice"
-              onClick={() => clearNotification()}
-              style={{
-                position: 'fixed',
-                bottom: '24px',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                'border-radius': 'var(--radius-md)',
-                padding: '10px 20px',
-                color: theme.fg,
-                'font-size': '14px',
-                'z-index': 'var(--z-overlay)',
-                cursor: 'pointer',
-                display: 'flex',
-                'align-items': 'center',
-                gap: '8px',
-              }}
-            >
-              <Show when={store.notificationBusy}>
-                <span class="inline-spinner" aria-hidden="true" />
-              </Show>
-              <Show when={store.notificationTone === 'success'}>
-                <span class="app-notice-check" aria-hidden="true">
-                  <CircleCheckIcon size={16} />
-                </span>
-              </Show>
-              {store.notification}
-              <Show when={notificationAction()}>
-                {(action) => (
-                  <button
-                    type="button"
-                    style={{ ...linkButtonStyle, color: theme.fg, 'font-size': 'inherit' }}
-                    onClick={(e) => {
-                      // The notice dismisses on any click; clear it before running, so a notice the action shows stays up.
-                      e.stopPropagation();
-                      const { run } = action();
-                      clearNotification();
-                      run();
-                    }}
-                  >
-                    {action().label}
-                  </button>
-                )}
-              </Show>
-            </div>
-          </Show>
-        </div>
+        <CrashBoundary name="Notice" place="bar" shows={store.notification}>
+          <AppNotice onShowRecent={showRecentMessages} />
+        </CrashBoundary>
+        <CrashBoundary name="Tooltip" place="bar">
+          <TooltipLayer />
+        </CrashBoundary>
       </div>
     </ErrorBoundary>
   );

@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -18,7 +28,9 @@ import {
   rejectDocumentRun,
   stopAllDocumentRuns,
 } from './runs.js';
+import { withRepoLock } from '../ipc/repo-lock.js';
 import { getOwnedProcessRoots } from '../ipc/process-owners.js';
+import { forgetSandboxedWorktree, markSandboxedCheckout } from '../ipc/sandboxed-worktrees.js';
 import { inspectDocumentFolder } from './setup.js';
 import type { DocumentRunEvent, DocumentRunRecord } from './types.js';
 
@@ -269,6 +281,65 @@ describe('document workspace lifecycle', () => {
     }
   });
 
+  it('keeps a finished proposal running until a merge lets it be stored', async () => {
+    const heldRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-held-'));
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-held-bin-'));
+    let endMerge = () => {};
+    try {
+      git(heldRoot, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(heldRoot, 'spec.md'), DOC);
+      git(heldRoot, 'add', '.');
+      git(heldRoot, 'commit', '-q', '-m', 'initial');
+      const gate = createGate(binDir);
+      const command = path.join(binDir, 'agent.sh');
+      fs.writeFileSync(
+        command,
+        ['#!/bin/sh', gate.wait, "echo 'More.' >> spec.md"].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      const run = await dispatchDocumentRun(win, {
+        projectRoot: heldRoot,
+        documentPath: 'spec.md',
+        instruction: 'Add more.',
+        scope: { wholeDocument: true },
+        candidates: [
+          {
+            id: 'c1',
+            label: 'A',
+            agentId: 'claude-code',
+            agentName: 'Test agent',
+            command,
+            isMain: false,
+          },
+        ],
+      });
+      const { branch } = run.candidates[0];
+      const listed = () => listDocumentRuns(heldRoot).find((r) => r.id === run.id);
+      const merging = new Promise<void>((resolve) => (endMerge = resolve));
+      const merge = withRepoLock(heldRoot, () => merging);
+
+      gate.open();
+      await expect
+        .poll(() => git(heldRoot, 'rev-parse', branch).trim(), { timeout: 8_000 })
+        .not.toBe(run.baseSha);
+      // The proposal is committed. A moment later, all it waits for is to be stored.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(listed()).toMatchObject({ status: 'running', candidates: [{ status: 'running' }] });
+
+      endMerge();
+      await merge;
+      await waitForRunFinish(run.id);
+      expect(listed()).toMatchObject({
+        status: 'finished',
+        candidates: [{ status: 'done', commitSha: git(heldRoot, 'rev-parse', branch).trim() }],
+      });
+    } finally {
+      endMerge();
+      fs.rmSync(heldRoot, { recursive: true, force: true });
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
   it('commits a proposal for a document whose name has accents', async () => {
     const accentRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-accent-'));
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-accent-bin-'));
@@ -353,6 +424,84 @@ describe('document workspace lifecycle', () => {
       fs.rmSync(ownRoot, { recursive: true, force: true });
       fs.rmSync(binDir, { recursive: true, force: true });
     }
+  });
+
+  describe('a Codex candidate with a reasoning level', () => {
+    /** A project with a stand-in that prints `help` and notes each call, up to its prompt. */
+    function codexProject(help: string) {
+      const codexRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-codex-'));
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-docws-codex-bin-'));
+      const calls = path.join(binDir, 'calls');
+      onTestFinished(() => {
+        fs.rmSync(codexRoot, { recursive: true, force: true });
+        fs.rmSync(binDir, { recursive: true, force: true });
+      });
+      git(codexRoot, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(codexRoot, 'spec.md'), DOC);
+      git(codexRoot, 'add', '.');
+      git(codexRoot, 'commit', '-q', '-m', 'initial');
+      const command = path.join(binDir, 'codex');
+      fs.writeFileSync(
+        command,
+        [
+          '#!/bin/sh',
+          `printf '%s' "$*" | head -n 1 >> '${calls}'`,
+          `echo >> '${calls}'`,
+          `[ "$2" = --help ] && { echo '${help}'; exit; }`,
+          "sed -i.bak 's/Old goals text./Clearer goals./' spec.md",
+          'rm spec.md.bak',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      return {
+        codexRoot,
+        calls: () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean),
+        run: async (refinement?: { runId: string; candidateId: string }) => {
+          const run = await dispatchDocumentRun(win, {
+            projectRoot: codexRoot,
+            documentPath: 'spec.md',
+            instruction: 'Sharpen the goals.',
+            scope: { wholeDocument: true },
+            refinement,
+            candidates: [
+              {
+                id: 'c1',
+                label: 'A',
+                agentId: 'codex',
+                agentName: 'Test agent',
+                command,
+                isMain: false,
+                effort: 'high',
+              },
+            ],
+          });
+          return waitForRunFinish(run.id);
+        },
+      };
+    }
+
+    it.each([
+      ['the flag', '      --web-search <MODE>\n      --effort <LEVEL>', '--effort high'],
+      ['a config override without the flag', '', '-c model_reasoning_effort="high"'],
+    ])('gets it by %s', async (_, help, expected) => {
+      const project = codexProject(help);
+      expect((await project.run()).candidates[0].status).toBe('done');
+      expect(project.calls()).toEqual([
+        'exec --help',
+        expect.stringContaining(` -c approval_policy="never" ${expected} `),
+      ]);
+    });
+
+    it('is refused without running Codex once a Docker agent writes the project', async () => {
+      const project = codexProject('');
+      const { id } = await project.run();
+      const before = project.calls();
+      markSandboxedCheckout(project.codexRoot);
+      onTestFinished(() => forgetSandboxedWorktree(project.codexRoot));
+      const refined = await project.run({ runId: id, candidateId: 'c1' });
+      expect(refined.candidates[0].error).toContain('Choose Claude Code for this.');
+      expect(project.calls()).toEqual(before);
+    });
   });
 
   it('keeps the edit of an agent that crashed, but not as a finished proposal', async () => {

@@ -14,10 +14,16 @@ import { ago } from '../lib/readiness-line';
 import { keepTimesSentence } from '../lib/rebase-prompt';
 import { parseGitHubUrl } from '../lib/github-url';
 import { LinkBadge } from './board/TaskStatus';
-import { createFinishAction, finishAgentName, type FinishAction } from './finish-request-action';
+import {
+  CANCEL_MERGE_TITLE,
+  createFinishAction,
+  finishAgentName,
+  type FinishAction,
+} from './finish-request-action';
 import { AlertIcon } from './icons';
 import { oneClickPrStep } from './one-click-pr';
 import { openProjectFolder } from './open-folder';
+import { StableLabel } from './StableLabel';
 
 /** Asks the agent to clear the conflicts that stop the merge, then to ask again. */
 async function conflictPrompt(
@@ -68,7 +74,8 @@ export function FinishNote(props: { action: FinishAction }) {
 /**
  * The agent's `request_finish` for this task: Merge once its checks pass,
  * "Merge when ready" while they run, or the Finish dialog when something needs
- * a decision. Dismiss merges nothing.
+ * a decision, with "Merge anyway" beside it when only a check stands in the way.
+ * Dismiss merges nothing; while a local merge runs, Cancel stops it.
  */
 export function FinishRequestCard(props: { task: Task }) {
   const action = createFinishAction(
@@ -107,7 +114,7 @@ export function FinishRequestCard(props: { task: Task }) {
       await sendPrompt(props.task.id, agentId, prompt);
       showNotification(`Asked ${agentName()} to resolve the conflicts.`);
     } catch (err) {
-      showNotification(`Could not ask ${agentName()}: ${errMessage(err)}`);
+      showNotification(`Could not ask ${agentName()}: ${errMessage(err)}`, { tone: 'error' });
     } finally {
       setAsking(false);
     }
@@ -183,6 +190,16 @@ export function FinishRequestCard(props: { task: Task }) {
               >
                 {action.label()}
               </button>
+              <Show when={action.offersAnyway()}>
+                <button
+                  type="button"
+                  title="Merge now, although the checks have not passed on this commit"
+                  disabled={!action.mergesAnyway()}
+                  onClick={() => void action.merge()}
+                >
+                  {action.anywayLabel()}
+                </button>
+              </Show>
               {/* Gone once the agent's new commit turns the request stale. */}
               <Show
                 when={conflicted() && view()?.kind !== 'stale' && props.task.agentIds.length > 0}
@@ -200,7 +217,7 @@ export function FinishRequestCard(props: { task: Task }) {
                 {(changes) => (
                   <button
                     type="button"
-                    title={`Open ${changes().path}, which has the uncommitted changes`}
+                    title={`Open ${changes().path}, where this merge lands`}
                     onClick={() => openProjectFolder(changes().path)}
                   >
                     Open folder
@@ -212,7 +229,7 @@ export function FinishRequestCard(props: { task: Task }) {
                   type="button"
                   class="finish-request-create-pr"
                   title="Push, draft a description and open a draft pull request instead of merging now"
-                  disabled={creatingPr() || runtime().merging}
+                  disabled={creatingPr() || view()?.kind === 'merging'}
                   // Through the task panel, which opens Finish instead if it holds a PR being written.
                   onClick={createPr}
                 >
@@ -222,13 +239,17 @@ export function FinishRequestCard(props: { task: Task }) {
               <button
                 type="button"
                 class="task-suggestion-dismiss"
-                disabled={runtime().merging}
-                onClick={() => dismissFinishRequest(props.task.id)}
+                disabled={runtime().merging && !action.cancellable()}
+                title={action.cancellable() ? CANCEL_MERGE_TITLE : undefined}
+                onClick={() =>
+                  action.cancellable() ? action.cancel() : dismissFinishRequest(props.task.id)
+                }
               >
-                Dismiss
+                <StableLabel text={action.cancellable() ? 'Cancel' : 'Dismiss'} reserve="Dismiss" />
               </button>
-              {/* Last, so the buttons before it stay put when it goes. */}
-              <Show when={req().userApproved}>
+              {/* Last, so the buttons before it stay put when it goes. A merge that runs is
+                  past approving; Cancel stops it and takes the approval back. */}
+              <Show when={req().userApproved && !action.cancellable()}>
                 <button type="button" onClick={() => setFinishAutoMerge(props.task.id, false)}>
                   Cancel auto-merge
                 </button>

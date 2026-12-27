@@ -7,6 +7,7 @@ import { IPC } from '../../electron/ipc/channels';
 import { invoke } from '../lib/ipc';
 import { getLocalDateKey } from '../lib/date';
 import { setStore, store } from '../store/core';
+import { IdeaIcon } from './icons';
 import { SidebarFooter } from './SidebarFooter';
 
 const disposers: (() => void)[] = [];
@@ -22,8 +23,6 @@ beforeEach(() => {
   setStore('seenFeatureHints', []);
   setStore('showSidebarProgress', true);
   setStore('completedTaskDate', getLocalDateKey());
-  setStore('workspaceToolsCollapsed', false);
-  setStore('remoteAccess', { enabled: false, connectedClients: 0 });
 });
 
 afterEach(() => {
@@ -38,7 +37,7 @@ function mountWithMergesToday(count: number): void {
   setStore('completedTaskCount', count);
   const host = document.createElement('div');
   document.body.append(host);
-  disposers.push(render(() => <SidebarFooter onConnectPhone={() => {}} />, host));
+  disposers.push(render(() => <SidebarFooter />, host));
   // The tip waits a moment once it could show.
   vi.advanceTimersByTime(650);
 }
@@ -49,6 +48,30 @@ const starTip = () =>
   );
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === label);
+const named = (label: string) =>
+  document.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
+
+describe('SidebarFooter entries', () => {
+  afterEach(() => setStore('remoteAccess', { enabled: false, connectedClients: 0 }));
+
+  const names = () =>
+    [...document.querySelectorAll('.sidebar-footer-row button')].map((entry) =>
+      entry.getAttribute('aria-label'),
+    );
+
+  it('are icons that name themselves, and what was merged today', () => {
+    mountWithMergesToday(2);
+    expect(names()).toEqual(['Connect phone', 'Thinking', 'Help']);
+    expect(document.querySelector('.sidebar-footer-stat')?.textContent).toBe('2 merged today');
+  });
+
+  it('say that a phone is connected', () => {
+    setStore('remoteAccess', { enabled: true, connectedClients: 1 });
+    mountWithMergesToday(0);
+    expect(names()[0]).toBe('Connect phone: connected');
+    expect(document.querySelector('.sidebar-footer-stat')).toBeNull();
+  });
+});
 
 describe('SidebarFooter star request', () => {
   it('waits for the third merge of the day', () => {
@@ -77,49 +100,36 @@ describe('SidebarFooter star request', () => {
   });
 });
 
-describe('SidebarFooter workspace heading', () => {
-  const tools = () => document.getElementById('sidebar-workspace-tools');
-  const folded = () => tools()?.closest('[inert]') !== null;
-  const headingDot = () => document.querySelector('h2 [aria-label="Phone connected"]');
+describe('SidebarFooter help', () => {
+  const choose = (label: string) => {
+    named('Help')?.click();
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((item) => item.textContent?.includes(label))
+      ?.click();
+  };
 
-  it('starts open and folds the tools out of reach', () => {
+  it('opens the contribute dialog', () => {
     mountWithMergesToday(0);
-    const heading = button('Workspace');
-    expect(heading?.getAttribute('aria-expanded')).toBe('true');
-    expect(folded()).toBe(false);
-
-    heading?.click();
-    expect(store.workspaceToolsCollapsed).toBe(true);
-    expect(heading?.getAttribute('aria-expanded')).toBe('false');
-    expect(folded()).toBe(true);
-
-    heading?.click();
-    expect(store.workspaceToolsCollapsed).toBe(false);
-    expect(folded()).toBe(false);
-  });
-
-  it('moves the connected phone dot to the heading while folded', () => {
-    setStore('remoteAccess', { enabled: true, connectedClients: 1 });
-    mountWithMergesToday(0);
-    expect(headingDot()).toBeNull();
-
-    button('Workspace')?.click();
-    expect(headingDot()).not.toBeNull();
-
-    setStore('remoteAccess', 'connectedClients', 0);
-    expect(headingDot()).toBeNull();
-  });
-});
-
-describe('SidebarFooter contribute entry', () => {
-  it('opens the contribute dialog, with or without sidebar tips', () => {
-    setStore('showSidebarTips', false);
-    mountWithMergesToday(0);
-
-    button('Contribute')?.click();
-
+    choose('Contribute');
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe(
       'Contribute to Parallel Code',
     );
   });
+
+  it('opens the keyboard shortcuts', () => {
+    mountWithMergesToday(0);
+    choose('Keyboard shortcuts');
+    expect(store.showHelpDialog).toBe(true);
+    setStore('showHelpDialog', false);
+  });
+});
+
+it('marks Thinking with an icon of its own, not the light bulb of an idea', () => {
+  mountWithMergesToday(0);
+  const host = document.createElement('div');
+  disposers.push(render(() => <IdeaIcon />, host));
+  expect(host.innerHTML).toContain('<path');
+  expect(named('Thinking')?.querySelector('svg')?.innerHTML).not.toBe(
+    host.querySelector('svg')?.innerHTML,
+  );
 });

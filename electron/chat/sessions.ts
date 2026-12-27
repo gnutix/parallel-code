@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
-import { spawnTask, taskCpuLimit } from '../task-cpu/controller.js';
-import { observeSdkLaunch } from '../task-cpu/sdk-process.js';
+import { spawnTask } from '../task-resources/controller.js';
+import { observeSdkLaunch } from '../task-resources/sdk-process.js';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { ClaudeChat } from './claude.js';
 import { CodexChat } from '../ipc/codex-chat.js';
+import { codexServerDeprecatesConfigFlag } from '../ipc/codex-cli-flags.js';
+import type { ParallelCodeMcpConfig } from '../mcp/agent-args.js';
 import type { ChatStateMessage } from '../shared/chat-patch.js';
 import type { AgentChat, ChatStartOptions } from './types.js';
 import type { PtyRoot } from '../ipc/process-stats.js';
@@ -52,11 +54,19 @@ async function resolveExecutable(opts: ChatStartOptions): Promise<string> {
   throw new Error(`Could not find "${opts.command}" on PATH. Use its full path instead.`);
 }
 
+/** What a chat gets from the app for as long as it runs. */
+interface ChatResources {
+  /** Launch flags with the app's MCP server. */
+  args: string[];
+  /** The same server as Codex takes it with a conversation. */
+  mcpServers?: ParallelCodeMcpConfig['mcpServers'];
+  dispose: () => void;
+}
+
 export async function startAgentChat(
   opts: ChatStartOptions,
   publish: (state: ChatStateMessage) => void,
-  prepare: () => Promise<{ args: string[]; dispose: () => void } | undefined> = async () =>
-    undefined,
+  prepare: () => Promise<ChatResources | undefined> = async () => undefined,
 ): Promise<{ canvasTools: boolean }> {
   const pending = starts.get(opts.agentId);
   if (pending) {
@@ -92,8 +102,6 @@ export async function startAgentChat(
       assertStarting();
       let start: () => Promise<void>;
       if (opts.provider === 'claude') {
-        await taskCpuLimit.waitForLaunch();
-        assertStarting();
         const claude = new ClaudeChat(
           undefined,
           { ...opts, command, mcpArgs: resources?.args },
@@ -102,6 +110,7 @@ export async function startAgentChat(
         chat = claude;
         start = () =>
           observeSdkLaunch(
+            opts.taskId,
             () => claude.start(),
             // The entry is registered before start() runs; a later chat may replace it.
             // The CLI is the first spawn; a later helper must not take its place.
@@ -111,11 +120,19 @@ export async function startAgentChat(
             },
           );
       } else {
-        const proc = spawnTask(command, ['app-server', ...(resources?.args ?? [])], {
+        // A Codex that is dropping `-c` gets the app's tools with the conversation instead.
+        const mcpServers =
+          resources?.mcpServers && (await codexServerDeprecatesConfigFlag(command, opts.cwd))
+            ? resources.mcpServers
+            : undefined;
+        assertStarting();
+        const configArgs = mcpServers ? [] : (resources?.args ?? []);
+        const proc = spawnTask(command, ['app-server', ...configArgs], {
           cwd: opts.cwd,
           env: opts.env,
           stdio: 'pipe',
           detached: true,
+          taskGroup: opts.taskId,
         });
         pid = proc.pid;
         const codex = new CodexChat(proc, publish);
@@ -125,6 +142,8 @@ export async function startAgentChat(
             model: opts.model,
             effort: opts.effort,
             extraFolders: opts.extraFolders,
+            autoReview: opts.autoReview,
+            mcpServers,
           });
       }
       chats.set(opts.agentId, {
@@ -222,6 +241,13 @@ export function getChatProcessRoots(): PtyRoot[] {
 /** The agent's chat, ended or not, or undefined — unlike getAgentChat, absence is not an error. */
 export function findAgentChat(agentId: string): AgentChat | undefined {
   return chats.get(agentId)?.chat;
+}
+
+/** As `findAgentChat`, once a start under way is done, so that a change reaches that chat too. */
+export async function startedAgentChat(agentId: string): Promise<AgentChat | undefined> {
+  // Whoever started it hears of a failure.
+  await starts.get(agentId)?.promise.catch(() => undefined);
+  return findAgentChat(agentId);
 }
 
 /** Called when a chat starts or ends. Returns the unsubscribe function. */

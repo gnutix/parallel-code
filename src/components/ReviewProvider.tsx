@@ -18,6 +18,7 @@ import {
   selectSubmittableFindings,
   type QualityFinding,
   type QualityFindingProvider,
+  type QualityFindingRequest,
 } from '../lib/quality-findings';
 import {
   transitionReviewAnnotations,
@@ -27,6 +28,7 @@ import {
 } from '../lib/diff-review-lifecycle';
 import type { FileDiff } from '../lib/unified-diff-parser';
 import type { ReviewAnnotation, DiffInteractionMode } from './review-types';
+import { noteReviewComments } from './unsent-review-comments';
 
 /** Generic selection info used to create annotations or questions. */
 export interface ContentSelection {
@@ -76,6 +78,8 @@ export interface ReviewContextValue {
   findingsError: () => string;
   clearFindingsError: () => void;
   refreshFindings: () => void;
+  /** Set while findings load only when the user asks for them. */
+  findingsRequest: () => QualityFindingRequest | undefined;
 
   beginDiffLoad: () => void;
   completeDiffLoad: (diffIdentity: string, files: FileDiff[]) => void;
@@ -212,6 +216,11 @@ export function ReviewProvider(props: ReviewProviderProps) {
   });
 
   onCleanup(invalidateFindingLoad);
+
+  const hasComments = () => annotations().length > 0 || parkedAnnotations.length > 0;
+  createEffect(() => {
+    if (props.taskId) onCleanup(noteReviewComments(props.taskId, hasComments));
+  });
 
   // Auto-open sidebar when human comments or provider findings are added.
   createEffect(() => {
@@ -397,6 +406,8 @@ export function ReviewProvider(props: ReviewProviderProps) {
       return;
     }
 
+    // Loading would run code the user has not vouched for: refreshFindings starts it.
+    if (props.findingProvider?.request) return;
     loadFindingsForDiff(next, files);
   }
 
@@ -521,6 +532,7 @@ export function ReviewProvider(props: ReviewProviderProps) {
     findingsError,
     clearFindingsError: () => setFindingsError(''),
     refreshFindings,
+    findingsRequest: () => props.findingProvider?.request,
     beginDiffLoad,
     completeDiffLoad,
     suspendDiffLoad,

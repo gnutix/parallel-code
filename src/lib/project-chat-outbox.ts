@@ -9,7 +9,8 @@ import {
   validateChatImages,
   type ChatImage,
 } from '../../electron/shared/agent-chat-types';
-import { quotableText } from '../../electron/shared/memory';
+import { quotableBlock, quotableText } from '../../electron/shared/memory';
+import { plainMarkdownBlocks, plainMarkdownText } from './plain-markdown';
 import { checkReportOutput, checkReportText, SCHEDULE_CHECK_LIMITS } from './schedule-check';
 import { shellCommand } from './shell-command';
 
@@ -166,11 +167,13 @@ const QUESTION_END = /\?[\s*_`'"’”)\]]*$/;
 /**
  * The last paragraph of an agent's reply when the reply ends in a question, as
  * quotable text of at most `max` characters, cut at its start so the question
- * stays; empty when the reply ends otherwise.
+ * stays; empty when the reply ends otherwise. `toPlain` turns the paragraph into
+ * plain text while it still has its line breaks, which a Markdown table needs.
  */
 export function replyQuestion(
   text: string,
   max: number = PROJECT_CHAT_OUTBOX_LIMITS.summary,
+  toPlain: (markdown: string) => string = (markdown) => markdown,
 ): string {
   if (!QUESTION_END.test(text)) return '';
   const paragraph =
@@ -178,12 +181,44 @@ export function replyQuestion(
       .trim()
       .split(/\n\s*\n/)
       .at(-1) ?? '';
-  const clean = quotableText(paragraph, Number.MAX_SAFE_INTEGER);
+  const clean = quotableText(toPlain(paragraph), Number.MAX_SAFE_INTEGER);
   if (clean.length <= max) return clean;
   const tail = clean.slice(-(max - 1));
   const space = tail.indexOf(' ');
   // One unbroken word longer than half the room: cut it rather than say almost nothing.
   return `…${space >= 0 && space < max / 2 ? tail.slice(space + 1) : tail}`;
+}
+
+const LEFT_OUT = '…\n\n';
+
+/** What a reply that ends in a question asks, with the text that leads up to it. */
+export interface QuestionPassage {
+  /** Empty when the reply does not end in a question. */
+  text: string;
+  /** Code right above `text` did not fit: a yes could approve what is not shown. */
+  codeLeftOut?: true;
+}
+
+/**
+ * The end of a reply that ends in a question, as plain text with its line breaks:
+ * as many whole paragraphs and code blocks as fit in `max` characters, since the options
+ * a question asks about often stand above it.
+ */
+export function questionPassage(text: string, max: number): QuestionPassage {
+  const question = replyQuestion(text, max, plainMarkdownText);
+  if (!question) return { text: '' };
+  let passage = '';
+  const blocks = plainMarkdownBlocks(quotableBlock(text, Number.MAX_SAFE_INTEGER));
+  for (const block of blocks.reverse()) {
+    const longer = passage ? `${block.text}\n\n${passage}` : block.text;
+    if (longer.length > max - LEFT_OUT.length)
+      return {
+        text: passage ? LEFT_OUT + passage : question,
+        ...(block.code && { codeLeftOut: true }),
+      };
+    passage = longer;
+  }
+  return { text: passage };
 }
 
 /** Merges a newer batch into an older one: one report per key, the newer winning, oldest first. */

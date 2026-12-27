@@ -5,7 +5,7 @@ import { join } from 'path';
 import { spawn } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import type { BrowserWindow } from 'electron';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHANGE_TOUR_TIMEOUT_MS, CHANGE_TOUR_PROMPT_LIMIT } from '../shared/change-tour-limits.js';
 import {
   UNDERSTANDING_TIMEOUT_MS,
@@ -13,6 +13,11 @@ import {
 } from '../shared/understanding-limits.js';
 
 vi.mock('child_process', () => ({ spawn: vi.fn() }));
+// The pids of the spawn mock are made up: lowering one would lower a process of the user's.
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  setPriority: vi.fn(),
+}));
 vi.mock('./pty.js', () => ({ validateCommand: vi.fn(), ENV_BLOCK_LIST: new Set(['PATH']) }));
 vi.mock('./env-file.js', () => ({
   loadEnvFile: vi.fn(() => ({})),
@@ -22,6 +27,18 @@ vi.mock('./codex-models.js', () => ({
   listCodexModels: () => [],
   defaultCodexModel: () => 'gpt-6-astra',
   defaultCodexEffort: (model: string) => (model === 'gpt-6-astra' ? 'medium' : ''),
+}));
+/** Whether the Codex under test has flags for its settings, as 0.180.0 does. */
+const codexHasFlags = vi.hoisted(() => vi.fn(async (_command: string, _cwd: string) => true));
+/** Stands for the flags that keep the user's MCP servers out; codex-cli-flags.test.ts has the real ones. */
+const NO_MCP_SERVERS = vi.hoisted(() => ['-c', 'mcp_servers={…all off…}']);
+const codexNoMcpServers = vi.hoisted(() =>
+  vi.fn(async (_command: string, _cwd: string, _env: NodeJS.ProcessEnv) => NO_MCP_SERVERS),
+);
+vi.mock('./codex-cli-flags.js', async (original) => ({
+  ...(await original<typeof import('./codex-cli-flags.js')>()),
+  codexExecHasFlags: codexHasFlags,
+  codexWithoutMcpServers: codexNoMcpServers,
 }));
 vi.mock('./ask-code-minimax.js', () => ({
   askAboutCodeMinimax: vi.fn(),
@@ -71,6 +88,9 @@ const PURPOSES = [
 ] as const;
 
 const STRUCTURED = PURPOSES.filter((entry) => entry.purpose !== undefined);
+
+/** Codex is asked for its flags and MCP servers before it starts; this lets the answers through. */
+const codexAnswered = () => new Promise((resolve) => setImmediate(resolve));
 
 function mockProc() {
   const proc = Object.assign(new EventEmitter(), {
@@ -150,7 +170,7 @@ describe('Claude code Q&A deadlines', () => {
       proc.emit('close', 1);
       expect(send).toHaveBeenCalledWith('channel:test', {
         type: 'error',
-        text: 'Could not send model prompt: broken pipe',
+        text: 'Could not send the prompt: broken pipe',
       });
       expect(send.mock.calls.filter(([, message]) => message.type === 'done')).toHaveLength(1);
       expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
@@ -350,7 +370,7 @@ describe('helper runs in a folder a Docker agent writes', () => {
     for (const requestId of started.splice(0)) cancelAskAboutCode(requestId);
   });
 
-  function run(provider: 'claude' | 'codex', cwd: string, purpose?: AskCodePurpose) {
+  async function run(provider: 'claude' | 'codex', cwd: string, purpose?: AskCodePurpose) {
     mockProc();
     const win = {
       isDestroyed: () => false,
@@ -366,6 +386,7 @@ describe('helper runs in a folder a Docker agent writes', () => {
       provider,
       purpose,
     });
+    await codexAnswered();
     const [, args, options] = vi.mocked(spawn).mock.calls[0] as [
       string,
       string[],
@@ -374,11 +395,11 @@ describe('helper runs in a folder a Docker agent writes', () => {
     return { args, options };
   }
 
-  it("runs a Claude helper that answers from its prompt in the app's folder, with the user's settings only", () => {
+  it("runs a Claude helper that answers from its prompt in the app's folder, with the user's settings only", async () => {
     for (const purpose of ['pr-description', 'task-name', 'card', undefined] as const) {
       for (const requestId of started.splice(0)) cancelAskAboutCode(requestId);
       vi.mocked(spawn).mockClear();
-      const { args, options } = run('claude', '/docker/wt', purpose);
+      const { args, options } = await run('claude', '/docker/wt', purpose);
       expect(options.cwd).toBe('/app-data/helper-cwd');
       expect(options.env.GIT_CEILING_DIRECTORIES).toBe('/app-data');
       expect(args.join(' ')).toContain('--setting-sources user --strict-mcp-config');
@@ -386,26 +407,29 @@ describe('helper runs in a folder a Docker agent writes', () => {
     }
   });
 
-  it('keeps a Claude review in the worktree, where --restricted loads no settings at all', () => {
-    const { args, options } = run('claude', '/docker/wt', 'review');
+  it('keeps a Claude review in the worktree, where --restricted loads no settings at all', async () => {
+    const { args, options } = await run('claude', '/docker/wt', 'review');
     expect(options.cwd).toBe('/docker/wt');
     expect(args).toContain('--restricted');
     expect(args).not.toContain('--setting-sources');
   });
 
-  it('changes nothing in other folders', () => {
-    const { args, options } = run('claude', '/repo/wt', 'pr-description');
+  it('changes nothing in other folders', async () => {
+    const { args, options } = await run('claude', '/repo/wt', 'pr-description');
     expect(options.cwd).toBe('/repo/wt');
     expect(options.env).not.toHaveProperty('GIT_CEILING_DIRECTORIES');
     expect(args).not.toContain('--setting-sources');
     vi.mocked(spawn).mockClear();
-    expect(run('codex', '/repo/wt', 'review').options.cwd).toBe('/repo/wt');
+    expect((await run('codex', '/repo/wt', 'review')).options.cwd).toBe('/repo/wt');
   });
 
-  it("runs a Codex helper that answers from its prompt in the app's folder", () => {
-    const { options } = run('codex', '/docker/wt', 'pr-description');
+  it("runs a Codex helper that answers from its prompt in the app's folder", async () => {
+    const { options } = await run('codex', '/docker/wt', 'pr-description');
     expect(options.cwd).toBe('/app-data/helper-cwd');
     expect(options.env.GIT_CEILING_DIRECTORIES).toBe('/app-data');
+    // Codex is asked for its flags and MCP servers there as well.
+    expect(codexHasFlags).toHaveBeenCalledWith('codex', '/app-data/helper-cwd');
+    expect(codexNoMcpServers).toHaveBeenCalledWith('codex', '/app-data/helper-cwd', options.env);
   });
 
   it('refuses a Codex run that reads the worktree, as its sandbox lets it read any file', () => {
@@ -431,6 +455,31 @@ describe('helper runs in a folder a Docker agent writes', () => {
 });
 
 describe('Claude code Q&A output', () => {
+  // As Claude Code prints it with an API key in the environment.
+  it.each([
+    [0, []],
+    [1, [{ type: 'error', text: '⚠ claude.ai connectors are disabled' }]],
+  ])('reports what is on stderr only if the run fails (exit code %i)', (exitCode, errors) => {
+    const proc = mockProc();
+    const send = vi.fn();
+    const win = { isDestroyed: () => false, webContents: { send } } as unknown as BrowserWindow;
+    askAboutCode(win, {
+      requestId: 'claude-stderr',
+      channelId: 'test',
+      prompt: 'Explain this code',
+      cwd: '/tmp',
+      provider: 'claude',
+    });
+    proc.stderr.emit('data', Buffer.from('⚠ claude.ai connectors are disabled\n'));
+    proc.stdout.emit('data', Buffer.from('It adds two numbers.'));
+    proc.emit('close', exitCode);
+    expect(send.mock.calls.map(([, message]) => message)).toEqual([
+      { type: 'chunk', text: 'It adds two numbers.' },
+      ...errors,
+      { type: 'done', exitCode },
+    ]);
+  });
+
   it('keeps every character whole, however the output is cut into chunks', () => {
     const proc = mockProc();
     const send = vi.fn();
@@ -477,7 +526,7 @@ describe('askCodeEnv', () => {
     expect(askCodeEnv().ONLY_HERE).toBeUndefined();
   });
 
-  it('reaches the Codex CLI too', () => {
+  it('reaches the Codex CLI too', async () => {
     setProjectAgentEnv('project-1', { CODEX_HOME: '/work-codex' });
     mockProc();
     const win = { isDestroyed: () => false, webContents: { send: vi.fn() } };
@@ -489,9 +538,12 @@ describe('askCodeEnv', () => {
       provider: 'codex',
       projectId: 'project-1',
     });
+    await codexAnswered();
     cancelAskAboutCode('codex-project-env');
     const options = vi.mocked(spawn).mock.calls[0][2] as { env: Record<string, string> };
     expect(options.env.CODEX_HOME).toBe('/work-codex');
+    // The MCP servers to keep off are the ones of that home.
+    expect(codexNoMcpServers).toHaveBeenCalledWith('codex', '/tmp', options.env);
   });
 });
 
@@ -502,7 +554,7 @@ describe('Codex code Q&A', () => {
     for (const requestId of started.splice(0)) cancelAskAboutCode(requestId);
   });
 
-  function start(model?: string, effort?: string) {
+  function ask(model?: string, effort?: string) {
     const proc = mockProc();
     const send = vi.fn();
     const win = { isDestroyed: () => false, webContents: { send } } as unknown as BrowserWindow;
@@ -517,11 +569,17 @@ describe('Codex code Q&A', () => {
       purpose: 'understand',
     });
     started.push(`codex-${model ?? 'default'}`);
-    return { proc, send, args: vi.mocked(spawn).mock.calls[0][1] as string[] };
+    return { proc, send, sent: () => send.mock.calls.map(([, message]) => message) };
   }
 
-  it('runs a read-only, tool-free codex exec and sends the system prompt with the prompt on stdin', () => {
-    const { proc, args } = start('gpt-5.6-luna');
+  async function start(model?: string, effort?: string) {
+    const run = ask(model, effort);
+    await codexAnswered();
+    return { ...run, args: vi.mocked(spawn).mock.calls[0][1] as string[] };
+  }
+
+  it('runs a read-only codex exec without web search or MCP servers and sends the system prompt with the prompt on stdin', async () => {
+    const { proc, args } = await start('gpt-5.6-luna', 'high');
 
     expect(vi.mocked(spawn).mock.calls[0][0]).toBe('codex');
     expect(args).toEqual([
@@ -530,15 +588,20 @@ describe('Codex code Q&A', () => {
       '--sandbox',
       'read-only',
       '--skip-git-repo-check',
-      // The answer comes from the supplied context: no MCP servers, no web search.
+      // Nobody is there to approve anything.
       '-c',
-      'mcp_servers={}',
-      '-c',
-      'tools.web_search=false',
+      'approval_policy="never"',
+      // The answer comes from the supplied context.
+      '--web-search',
+      'disabled',
+      ...NO_MCP_SERVERS,
       '-m',
       'gpt-5.6-luna',
+      '--effort',
+      'high',
       '-',
     ]);
+    expect(codexHasFlags).toHaveBeenCalledWith('codex', '/tmp');
     // The prompt never reaches argv, so a tour-sized diff cannot overflow it.
     expect(args).not.toContain('Explain this code');
     const written = vi.mocked(proc.stdin.end).mock.calls[0][0] as string;
@@ -546,20 +609,100 @@ describe('Codex code Q&A', () => {
     expect(written).toContain('Return exactly one JSON object');
   });
 
-  it('passes the reasoning level as a config override', () => {
-    const { args } = start('gpt-5.6-luna', 'high');
-    expect(args).toContain('model_reasoning_effort="high"');
-    expect(args[args.indexOf('model_reasoning_effort="high"') - 1]).toBe('-c');
+  it('passes the same settings as config overrides to a Codex without flags for them', async () => {
+    codexHasFlags.mockResolvedValueOnce(false);
+    const { args } = await start('gpt-5.6-luna', 'high');
+    expect(args.slice(args.indexOf('--skip-git-repo-check') + 1)).toEqual([
+      '-c',
+      'approval_policy="never"',
+      // Older versions know the first key for web search, newer ones the second.
+      '-c',
+      'tools.web_search=false',
+      '-c',
+      'web_search="disabled"',
+      ...NO_MCP_SERVERS,
+      '-m',
+      'gpt-5.6-luna',
+      '-c',
+      'model_reasoning_effort="high"',
+      '-',
+    ]);
   });
 
-  it("names the CLI's own model when none is chosen, so the app can show which runs", () => {
-    const { args } = start();
+  describe('stopped while Codex is asked for its flags', () => {
+    let answer: (hasFlags: boolean) => void;
+    beforeEach(() => {
+      codexHasFlags.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+    });
+
+    it('never starts a cancelled run', async () => {
+      const { sent } = ask('gpt-5.5');
+      cancelAskAboutCode('codex-gpt-5.5');
+      answer(true);
+      await codexAnswered();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(sent()).toEqual([{ type: 'done', exitCode: null }]);
+    });
+
+    it('starts only the later of two asks under one id', async () => {
+      const first = ask('gpt-5.5');
+      const second = ask('gpt-5.5');
+      answer(true);
+      await codexAnswered();
+      expect(spawn).toHaveBeenCalledOnce();
+      second.proc.emit('close', 0);
+      expect(first.sent()).toEqual([{ type: 'done', exitCode: null }]);
+      expect(second.sent()).toEqual([{ type: 'done', exitCode: 0 }]);
+    });
+
+    it('never starts a run whose time is up', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { sent } = ask('gpt-5.5');
+      vi.advanceTimersByTime(UNDERSTANDING_TIMEOUT_MS);
+      answer(true);
+      await codexAnswered();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(sent()).toEqual([
+        { type: 'error', text: expect.stringContaining('timed out') },
+        { type: 'done', exitCode: 1 },
+      ]);
+    });
+  });
+
+  it('reports a CLI that cannot be started and frees its slot', async () => {
+    const { sent } = ask('gpt-5.5');
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      throw new Error('spawn EMFILE');
+    });
+    await codexAnswered();
+    expect(sent()).toEqual([
+      { type: 'error', text: 'spawn EMFILE' },
+      { type: 'done', exitCode: 1 },
+    ]);
+    // A slot still held would answer this with another `done`.
+    cancelAskAboutCode('codex-gpt-5.5');
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('starts nothing when Codex does not say which MCP servers to keep off', async () => {
+    codexNoMcpServers.mockRejectedValueOnce(new Error('Codex was not started, because …'));
+    const { sent } = ask('gpt-5.5');
+    await codexAnswered();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(sent()).toEqual([
+      { type: 'error', text: 'Codex was not started, because …' },
+      { type: 'done', exitCode: 1 },
+    ]);
+  });
+
+  it("names the CLI's own model when none is chosen, so the app can show which runs", async () => {
+    const { args } = await start();
     expect(args[args.indexOf('-m') + 1]).toBe('gpt-6-astra');
-    expect(args).toContain('model_reasoning_effort="medium"');
+    expect(args[args.indexOf('--effort') + 1]).toBe('medium');
   });
 
-  it('turns JSONL agent messages into chunks and reports errors', () => {
-    const { proc, send } = start('gpt-5.5');
+  it('turns JSONL agent messages into chunks', async () => {
+    const { proc, sent } = await start('gpt-5.5');
 
     proc.stdout.emit(
       'data',
@@ -573,26 +716,26 @@ describe('Codex code Q&A', () => {
         ].join('\n'),
       ),
     );
-    expect(send.mock.calls.map(([, message]) => message)).toEqual([
-      { type: 'chunk', text: 'First half ' },
-    ]);
+    expect(sent()).toEqual([{ type: 'chunk', text: 'First half ' }]);
 
     // The split line is completed by the next chunk, and the last line on close.
     proc.stdout.emit(
       'data',
-      Buffer.from('age","text":"second half"}}\n{"type":"error","message":"rate limited"}'),
+      Buffer.from(
+        'age","text":"second half"}}\n{"type":"item.completed","item":{"type":"agent_message","text":"."}}',
+      ),
     );
     proc.emit('close', 0);
-    expect(send.mock.calls.map(([, message]) => message)).toEqual([
+    expect(sent()).toEqual([
       { type: 'chunk', text: 'First half ' },
       { type: 'chunk', text: 'second half' },
-      { type: 'error', text: 'rate limited' },
+      { type: 'chunk', text: '.' },
       { type: 'done', exitCode: 0 },
     ]);
   });
 
-  it('keeps a character whole when the output splits it between two chunks', () => {
-    const { proc, send } = start();
+  it('keeps a character whole when the output splits it between two chunks', async () => {
+    const { proc, send } = await start();
     const line = Buffer.from(
       '{"type":"item.completed","item":{"type":"agent_message","text":"café"}}\n',
     );
@@ -604,26 +747,87 @@ describe('Codex code Q&A', () => {
     ]);
   });
 
-  it('reports an error item and still finishes once', () => {
-    const { proc, send } = start();
+  describe('what it prints besides the answer', () => {
+    // As 0.180.0 prints it where a company's rules forbid switching approvals off.
+    const NOTICE = 'WARNING: This thread is configured to ask a human for approval.\n';
+    const UNKNOWN_MODEL =
+      '{"type":"item.completed","item":{"type":"error","message":"Model metadata not found."}}';
+    const RETRY = '{"type":"error","message":"Reconnecting... 1/5 (stream disconnected)"}';
+    const ANSWER = '{"type":"item.completed","item":{"type":"agent_message","text":"Yes."}}';
 
-    proc.stdout.emit(
-      'data',
-      Buffer.from('{"type":"item.completed","item":{"type":"error","message":"sandbox denied"}}\n'),
-    );
-    proc.emit('close', 1);
-    expect(send).toHaveBeenCalledWith('channel:test', {
-      type: 'error',
-      text: 'sandbox denied',
+    /** What the app gets from a run that printed this. */
+    async function run(exitCode: number, stdout: string[], stderr = NOTICE) {
+      const { proc, sent } = await start();
+      proc.stderr.emit('data', Buffer.from(stderr));
+      proc.stdout.emit('data', Buffer.from(stdout.join('\n')));
+      proc.emit('close', exitCode);
+      return sent();
+    }
+
+    it('is no error when the run answers', async () => {
+      expect(await run(0, [UNKNOWN_MODEL, RETRY, ANSWER, '{"type":"turn.completed"}'])).toEqual([
+        { type: 'chunk', text: 'Yes.' },
+        { type: 'done', exitCode: 0 },
+      ]);
     });
-    expect(send.mock.calls.filter(([, message]) => message.type === 'done')).toHaveLength(1);
+
+    it('leaves only the reason, on one line, when the run fails', async () => {
+      const reason = '{\n  "error": "No such model"\n}';
+      const failed = JSON.stringify({ type: 'turn.failed', error: { message: reason } });
+      expect(await run(1, [UNKNOWN_MODEL, RETRY, failed])).toEqual([
+        { type: 'error', text: '{ "error": "No such model" }' },
+        { type: 'done', exitCode: 1 },
+      ]);
+    });
+
+    it('is the reason when the run fails without naming one', async () => {
+      expect(await run(2, [], "error: unexpected argument '--effort' found\n")).toEqual([
+        { type: 'error', text: "error: unexpected argument '--effort' found" },
+        { type: 'done', exitCode: 2 },
+      ]);
+    });
+
+    it('is shown when the run ends well but without an answer', async () => {
+      expect(await run(0, [RETRY])).toEqual([
+        { type: 'error', text: 'Reconnecting... 1/5 (stream disconnected)' },
+        { type: 'done', exitCode: 0 },
+      ]);
+    });
+
+    it('is named when the time runs out', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { proc, sent } = await start();
+      proc.stdout.emit('data', Buffer.from(`${RETRY}\n`));
+      vi.advanceTimersByTime(UNDERSTANDING_TIMEOUT_MS);
+      expect(sent()).toEqual([
+        {
+          type: 'error',
+          text: expect.stringMatching(/timed out .* Last error: Reconnecting\.\.\. 1\/5/),
+        },
+        { type: 'done', exitCode: 1 },
+      ]);
+    });
+
+    it('explains a prompt that Codex did not take', async () => {
+      const { proc, sent } = await start();
+      proc.stdin.emit('error', new Error('write EPIPE'));
+      proc.stderr.emit('data', Buffer.from('Error: no space left on device\n'));
+      proc.emit('close', 1);
+      expect(sent()).toEqual([
+        { type: 'error', text: 'Error: no space left on device' },
+        { type: 'done', exitCode: 1 },
+      ]);
+    });
   });
 });
 
 describe('consult runs', () => {
   afterEach(() => cancelConsult('consult-1'));
 
-  function consult(provider: 'claude' | 'codex', chosen: { model?: string; effort?: string } = {}) {
+  async function consult(
+    provider: 'claude' | 'codex',
+    chosen: { model?: string; effort?: string } = {},
+  ) {
     const proc = mockProc();
     const send = vi.fn();
     runConsult(
@@ -637,24 +841,34 @@ describe('consult runs', () => {
       },
       send,
     );
+    await codexAnswered();
     const args = vi.mocked(spawn).mock.calls[0][1] as string[];
     const written = vi.mocked(proc.stdin.end).mock.calls[0][0] as string;
     return { proc, send, args, written };
   }
 
-  it("runs Codex read-only with the CLI's own model and keeps the session out of resume", () => {
-    const { args, written } = consult('codex');
-    expect(args).toContain('--ephemeral');
-    expect(args).toContain('read-only');
-    expect(args).not.toContain('-m');
-    expect(args.some((arg) => arg.startsWith('model_reasoning_effort'))).toBe(false);
-    expect(args).not.toContain('Is this plan sound?');
+  it("runs Codex read-only with the CLI's own model, no MCP servers and no session to resume", async () => {
+    const { args, written } = await consult('codex');
+    expect(args).toEqual([
+      'exec',
+      '--json',
+      '--ephemeral',
+      '--sandbox',
+      'read-only',
+      '--skip-git-repo-check',
+      '-c',
+      'approval_policy="never"',
+      '--web-search',
+      'disabled',
+      ...NO_MCP_SERVERS,
+      '-',
+    ]);
     expect(written.endsWith('\n\nIs this plan sound?')).toBe(true);
     expect(written).toContain('Another coding agent working in this repository is consulting you.');
   });
 
-  it("runs Claude with read tools only, the CLI's own model and no saved session", () => {
-    const { args, proc } = consult('claude');
+  it("runs Claude with read tools only, the CLI's own model and no saved session", async () => {
+    const { args, proc } = await consult('claude');
     expect(args).toEqual(expect.arrayContaining(['-p', '--no-session-persistence']));
     expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
     expect(args).not.toContain('--model');
@@ -664,8 +878,8 @@ describe('consult runs', () => {
     expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('change nothing');
   });
 
-  it("runs Project chat's strategist on the model and level it names", () => {
-    const claude = consult('claude', { model: 'opus', effort: 'high' }).args;
+  it("runs Project chat's strategist on the model and level it names", async () => {
+    const claude = (await consult('claude', { model: 'opus', effort: 'high' })).args;
     expect(claude.slice(claude.indexOf('--model'), claude.indexOf('--model') + 4)).toEqual([
       '--model',
       'opus',
@@ -674,13 +888,13 @@ describe('consult runs', () => {
     ]);
     cancelConsult('consult-1');
     vi.mocked(spawn).mockClear();
-    const codex = consult('codex', { model: 'gpt-6.2-astra', effort: 'xhigh' }).args;
+    const codex = (await consult('codex', { model: 'gpt-6.2-astra', effort: 'xhigh' })).args;
     expect(codex[codex.indexOf('-m') + 1]).toBe('gpt-6.2-astra');
-    expect(codex).toContain('model_reasoning_effort="xhigh"');
+    expect(codex[codex.indexOf('--effort') + 1]).toBe('xhigh');
   });
 
-  it("answers with Codex's final message only, not its progress notes", () => {
-    const { proc, send } = consult('codex');
+  it("answers with Codex's final message only, not its progress notes", async () => {
+    const { proc, send } = await consult('codex');
     proc.stdout.emit(
       'data',
       Buffer.from(
@@ -700,8 +914,8 @@ describe('consult runs', () => {
     ]);
   });
 
-  it('stops a run on cancel', () => {
-    const { proc } = consult('codex');
+  it('stops a run on cancel', async () => {
+    const { proc } = await consult('codex');
     cancelConsult('consult-1');
     expect(proc.kill).toHaveBeenCalled();
   });
@@ -728,7 +942,7 @@ describe('isStructuredPurpose', () => {
 describe('Resources panel attribution', () => {
   it.each(['claude', 'codex'] as const)(
     'counts a %s helper toward its task until it exits',
-    (provider) => {
+    async (provider) => {
       const proc = Object.assign(mockProc(), { pid: 4242 });
       const win = {
         isDestroyed: () => false,
@@ -742,6 +956,7 @@ describe('Resources panel attribution', () => {
         provider,
         taskId: 'task-1',
       });
+      await codexAnswered();
       expect(getOwnedProcessRoots()).toEqual([
         { pid: 4242, owner: { kind: 'task', taskId: 'task-1' } },
       ]);

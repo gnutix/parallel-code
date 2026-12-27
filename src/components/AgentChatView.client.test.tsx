@@ -724,6 +724,17 @@ describe('Codex chat view', () => {
     await vi.waitFor(() => expect(lastStart()?.extraFolders).toEqual(['/code/api']));
   });
 
+  it('starts a Codex chat with the task’s choice of automatic review', async () => {
+    setStore('tasks', 'task-1', 'codexAutoReview', true);
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        IPC.AgentChat,
+        expect.objectContaining({ action: 'start', provider: 'codex', autoReview: true }),
+      ),
+    );
+  });
+
   it('resumes a Claude chat on the same session with flags picked from its context menu', async () => {
     setStore('agents', 'agent-1', 'def', 'id', 'claude-code');
     setStore('agents', 'agent-1', 'def', 'command', 'claude');
@@ -1027,6 +1038,23 @@ describe('Codex chat view', () => {
         note: 'Use pnpm',
       }),
     );
+  });
+
+  it('focuses the composer once connected when asked for focus while still connecting', async () => {
+    let connected: (value?: unknown) => void = () => {};
+    mocks.invoke.mockReturnValue(new Promise((resolve) => (connected = resolve)));
+    dispose = render(() => <AgentChatView task={task()} agentId="agent-1" active />, container);
+    const promptFocus = mocks.registerFocusFn.mock.calls.find(([key]) => key === 'task-1:prompt');
+    promptFocus?.[1]();
+    mocks.channel?.onmessage?.(state());
+    const chat = await tick();
+    const focus = vi.fn();
+    chat.onActions({ focus, focusRequest: () => false, send: async () => {} });
+    await Promise.resolve();
+    expect(chat.disabled).toBe(true);
+    expect(focus).not.toHaveBeenCalled();
+    connected();
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledTimes(1));
   });
 
   it('lets only a focused panel with a pending request claim the keyboard', async () => {
@@ -1456,7 +1484,7 @@ describe('Codex chat view', () => {
     it('shows a failed file open in a ready chat without Reconnect', async () => {
       await renderReadyChat();
       await failToOpenFile();
-      expect(alertText()).toBe('Error: File not found');
+      expect(alertText()).toBe('File not found');
     });
 
     it.each([
@@ -1474,9 +1502,9 @@ describe('Codex chat view', () => {
       await renderReadyChat();
       mocks.revealItemInDir.mockRejectedValueOnce(new Error('No such folder'));
       mocks.chatProps?.onOpenFile?.('/elsewhere/gone.csv');
-      await vi.waitFor(() => expect(alertText()).toBe('Error: No such folder'));
+      await vi.waitFor(() => expect(alertText()).toBe('No such folder'));
       mocks.channel?.onmessage?.(state({ status: 'closed' }));
-      expect(alertText()).toContain('Error: No such folderDisconnected.Reconnect');
+      expect(alertText()).toContain('No such folderDisconnected.Reconnect');
     });
 
     it('keeps the newer error when an earlier file opens late', async () => {
@@ -1489,7 +1517,57 @@ describe('Codex chat view', () => {
       await failToOpenFile();
       finishFirst();
       await first;
-      expect(alertText()).toBe('Error: File not found');
+      expect(alertText()).toBe('File not found');
+    });
+
+    it('says that a file is still to be created by an edit waiting for approval', async () => {
+      const change = (path: string, removed: number) => ({ path, diff: '+a', added: 1, removed });
+      setStore(
+        'agents',
+        'agent-1',
+        'chatState',
+        state({
+          requests: [
+            {
+              id: 1,
+              since: 1,
+              kind: 'approval',
+              text: 'Edit files',
+              diffs: [change('/worktree/src/new.ts', 0), change('src/gone.ts', 1)],
+            },
+          ],
+        }),
+      );
+      let exists = false;
+      mocks.invoke.mockImplementation(async (channel) =>
+        channel === IPC.CheckPathExists ? exists : undefined,
+      );
+      await renderReadyChat();
+      mocks.chatProps?.onOpenFile?.('/worktree/src/new.ts');
+      await vi.waitFor(() =>
+        expect(alertText()).toBe(
+          'src/new.ts does not exist yet. The edit waiting for approval would create it.',
+        ),
+      );
+      expect(mocks.openFileInEditor).not.toHaveBeenCalled();
+      // The answer decides about the file, so what was said about it no longer holds.
+      container.querySelector<HTMLButtonElement>('.mock-chat button')?.click();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // The same kind of edit replaces a file that is there, which opens as any other.
+      exists = true;
+      mocks.chatProps?.onOpenFile?.('/worktree/src/new.ts');
+      await vi.waitFor(() =>
+        expect(mocks.openFileInEditor).toHaveBeenCalledWith(
+          '/worktree',
+          'src/new.ts',
+          expect.anything(),
+        ),
+      );
+      // One that removes lines expects its file, so a missing one is a plain failure.
+      exists = false;
+      await failToOpenFile();
+      expect(alertText()).toBe('File not found');
     });
 
     it('shows a rejected permission mode without Reconnect', async () => {
@@ -1497,14 +1575,14 @@ describe('Codex chat view', () => {
       await renderReadyChat();
       mocks.invoke.mockRejectedValueOnce(new Error('Mode refused'));
       await expect(mocks.chatProps?.onPermissionMode?.('auto')).rejects.toThrow('Mode refused');
-      expect(alertText()).toBe('Error: Mode refused');
+      expect(alertText()).toBe('Mode refused');
     });
 
     it('offers Reconnect and the sign-in hint after a failed connection', async () => {
       failStart();
       await renderReadyChat();
       expect(alertText()).toBe(
-        'Error: Not signed inReconnectIf sign-in is needed, use Codex’s login flow in Terminal, then reconnect.',
+        'Not signed inReconnectIf sign-in is needed, use Codex’s login flow in Terminal, then reconnect.',
       );
     });
 

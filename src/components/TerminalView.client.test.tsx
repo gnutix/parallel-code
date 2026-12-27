@@ -201,6 +201,10 @@ describe('TerminalView', () => {
     ]);
   });
 
+  it('asks xterm to lift text that is too faint on its background', () => {
+    expect(mountTerminal().options.minimumContrastRatio).toBe(4.5);
+  });
+
   it('releases step markers when scrollback truncates their lines', async () => {
     const onTranscriptMarksReady =
       vi.fn<NonNullable<ComponentProps<typeof TerminalView>['onTranscriptMarksReady']>>();
@@ -242,6 +246,59 @@ describe('TerminalView', () => {
     } finally {
       setStore('tasks', 'task-1', undefined as unknown as Task);
     }
+  });
+
+  describe('after a restart asked for a new process', () => {
+    const agentId = 'agent-1';
+    const attaches = () =>
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === IPC.SpawnAgent)
+        .map(([, args]) => args.attachExisting);
+    const mountAgent = () =>
+      mountTerminal(undefined, undefined, {
+        isShell: false,
+        attachExisting: store.agents[agentId].attachExisting,
+      });
+
+    beforeEach(() =>
+      setStore('agents', agentId, {
+        id: agentId,
+        taskId: 'task-1',
+        generation: 1,
+        attachExisting: false,
+      } as Agent),
+    );
+    afterEach(() => setStore('agents', agentId, undefined as unknown as Agent));
+
+    it('replaces the old process once, then attaches to the new one', async () => {
+      mountAgent();
+      await vi.waitFor(() => expect(attaches()).toEqual([false]));
+      expect(store.agents[agentId].attachExisting).toBe(false);
+      resolveSpawn();
+      await vi.waitFor(() => expect(store.agents[agentId].attachExisting).toBe(true));
+
+      disposers.pop()?.();
+      mountAgent();
+      await vi.waitFor(() => expect(attaches()).toEqual([false, true]));
+    });
+
+    it('attaches to a launch that outlived the view which started it', async () => {
+      mountAgent();
+      await vi.waitFor(() => expect(attaches()).toEqual([false]));
+      disposers.pop()?.();
+      resolveSpawn();
+      await vi.waitFor(() => expect(store.agents[agentId].attachExisting).toBe(true));
+    });
+
+    it('still replaces the process when another restart overtook the launch', async () => {
+      mountAgent();
+      await vi.waitFor(() => expect(attaches()).toEqual([false]));
+      disposers.pop()?.();
+      setStore('agents', agentId, 'generation', 2);
+      resolveSpawn();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(store.agents[agentId].attachExisting).toBe(false);
+    });
   });
 
   it('holds input until the agent has spawned', async () => {
@@ -735,6 +792,29 @@ it('keeps Second opinion on right-click', () => {
   );
   item?.click();
   expect(onSecondOpinion).toHaveBeenCalledOnce();
+});
+
+it('offers a new task from selected terminal text on right-click', async () => {
+  const onNewTaskFromSelection = vi.fn();
+  const term = mountTerminal(undefined, undefined, { onNewTaskFromSelection });
+  await new Promise<void>((resolve) => term.write('Follow up on this finding', resolve));
+  term.select(0, 0, 25);
+  term.element?.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }),
+  );
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) =>
+    b.textContent?.includes('New task from selection'),
+  );
+  item?.click();
+  expect(onNewTaskFromSelection).toHaveBeenCalledWith('Follow up on this finding');
+});
+
+it('does not open an empty menu for the new-task action without a selection', () => {
+  const term = mountTerminal(undefined, undefined, { onNewTaskFromSelection: vi.fn() });
+  term.element?.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }),
+  );
+  expect(document.querySelector('[role="menu"]')).toBeNull();
 });
 
 describe('OSC 52 clipboard writes', () => {

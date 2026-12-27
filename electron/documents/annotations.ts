@@ -4,7 +4,7 @@
  * which makes them the safe way to interrogate a draft.
  */
 import type { ChildProcess } from 'child_process';
-import { spawnTask } from '../task-cpu/controller.js';
+import { spawnTask } from '../task-resources/controller.js';
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -13,7 +13,10 @@ import { IPC } from '../ipc/channels.js';
 import { errMessage } from '../log.js';
 import { atomicWriteFileSync } from '../mcp/atomic.js';
 import { buildPtySpawnEnv, validateCommand } from '../ipc/pty.js';
+import { codexWithoutMcpServers } from '../ipc/codex-cli-flags.js';
 import { loadEnvFile } from '../ipc/env-file.js';
+import { withCheckoutLock } from '../ipc/repo-lock.js';
+import { sandboxedWorktreeOf } from '../ipc/sandboxed-worktrees.js';
 import { truncateBytes } from './prompt.js';
 import { buildHeadlessLaunch, createHeadlessParser, dockerFolderLaunch } from './agents.js';
 import { documentAgentSupport } from './shared.js';
@@ -244,25 +247,9 @@ function writeAnnotations(projectRoot: string, stored: StoredAnnotations): void 
   atomicWriteFileSync(annotationsPath(projectRoot), JSON.stringify(file, null, 2) + '\n');
 }
 
-const fileLocks = new Map<string, Promise<void>>();
-
-function withFileLock<T>(projectRoot: string, fn: () => T | Promise<T>): Promise<T> {
-  const key = path.resolve(projectRoot);
-  const prev = fileLocks.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  fileLocks.set(
-    key,
-    next.then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
-  return next;
-}
-
 export function saveAnnotation(projectRoot: string, input: unknown): Promise<DocumentAnnotation> {
   const annotation = validateAnnotationInput(input);
-  return withFileLock(projectRoot, () => {
+  return withCheckoutLock(projectRoot, () => {
     const stored = loadAnnotations(projectRoot);
     const all = stored.annotations;
     const idx = all.findIndex((a) => a.id === annotation.id);
@@ -290,7 +277,7 @@ export function deleteAnnotation(
   sent?: { updatedAt: string; text: string },
 ): Promise<boolean> {
   const id = validateAnnotationId(idRaw);
-  return withFileLock(projectRoot, () => {
+  return withCheckoutLock(projectRoot, () => {
     const stored = loadAnnotations(projectRoot);
     // Delivery can lag behind a subsequent save. Compare under the same lock as
     // the delete, including the text in case two writes shared a timestamp.
@@ -309,7 +296,7 @@ function updateAnnotation(
   id: string,
   mutate: (a: DocumentAnnotation) => void,
 ): Promise<DocumentAnnotation | null> {
-  return withFileLock(projectRoot, () => {
+  return withCheckoutLock(projectRoot, () => {
     const stored = loadAnnotations(projectRoot);
     const target = stored.annotations.find((a) => a.id === id);
     if (!target) return null;
@@ -438,6 +425,13 @@ export async function askAnnotation(
   if (!command.trim() || /[\s;&|<>$`'"\\]/.test(command)) throw new Error('command is invalid');
   const envFile = args.envFile === undefined ? undefined : text(args.envFile, 'envFile', 1_000);
   validateCommand(command);
+  const agentEnv = () => buildPtySpawnEnv({}, envFile?.trim() ? loadEnvFile(envFile) : {});
+  // Asked before the question is marked as pending: one deleted in the meantime is not found
+  // below, and never runs. Not where a Docker agent writes, as Codex is refused there.
+  const codexNoMcpServers =
+    agentId === 'codex' && !sandboxedWorktreeOf(projectRoot)
+      ? await codexWithoutMcpServers(command, projectRoot, agentEnv())
+      : undefined;
 
   cancelAsk(annotationId);
   // Claimed before "pending" is written, so no read in between takes it for an interrupted ask.
@@ -458,16 +452,14 @@ export async function askAnnotation(
   let proc: ChildProcess;
   try {
     const earlier = annotationThread(readAnnotations(projectRoot), annotation);
-    const { dockerFolder, env } = dockerFolderLaunch(
-      projectRoot,
-      buildPtySpawnEnv({}, envFile?.trim() ? loadEnvFile(envFile) : {}),
-    );
+    const { dockerFolder, env } = dockerFolderLaunch(projectRoot, agentEnv());
     const launch = buildHeadlessLaunch({
       agentId,
       command,
       prompt: buildAnnotationPrompt(annotation, earlier),
       newSessionId: randomUUID(),
       readOnly: true,
+      codexNoMcpServers,
       dockerFolder,
     });
     proc = spawnTask(launch.command, launch.args, {
@@ -491,6 +483,7 @@ export async function askAnnotation(
   proc.stdout?.setEncoding('utf8');
   proc.stderr?.setEncoding('utf8');
   let stderrTail = '';
+  let timedOut = false;
   proc.stdout?.on('data', (chunk: string) => void parser.feed(chunk));
   proc.stderr?.on('data', (chunk: string) => {
     stderrTail = (stderrTail + chunk).slice(-4_000);
@@ -499,7 +492,7 @@ export async function askAnnotation(
   const entry: ActiveAsk = {
     proc,
     timer: setTimeout(() => {
-      stderrTail = 'Timed out.';
+      timedOut = true;
       killAsk(entry);
     }, ANSWER_TIMEOUT_MS),
   };
@@ -521,11 +514,13 @@ export async function askAnnotation(
     const wasActive = activeAsks.get(annotationId) === entry;
     if (wasActive) activeAsks.delete(annotationId);
     const outcome = parser.finish();
+    // After a clean exit, stderr holds only notices. A CLI that was stopped may exit clean too.
+    const reason = timedOut ? 'Timed out.' : exitCode !== 0 && stderrTail.trim();
     const failure =
       spawnError?.message ??
       outcome.error ??
       (!outcome.resultText.trim()
-        ? stderrTail.trim() || `The agent exited with code ${exitCode ?? 'unknown'} and no answer.`
+        ? reason || `The agent exited with code ${exitCode ?? 'unknown'} and no answer.`
         : undefined);
     const updated = await updateAnnotation(projectRoot, annotationId, (a) => {
       if (!wasActive) return; // cancelled or superseded: leave whatever the newer ask wrote

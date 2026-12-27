@@ -54,7 +54,7 @@ const infoBarBtnStyle: JSX.CSSProperties = {
 const prChipStyle: JSX.CSSProperties = {
   ...infoBarBtnStyle,
   'margin-right': '8px',
-  color: theme.accent,
+  color: theme.link,
 };
 
 const warningChipStyle: JSX.CSSProperties = {
@@ -65,7 +65,7 @@ const warningChipStyle: JSX.CSSProperties = {
 /** Red because a failed PR check is the kind of urgency the fill is reserved for. */
 const fixCiBtnStyle: JSX.CSSProperties = {
   background: theme.error,
-  color: '#fff',
+  color: theme.islandBg,
   border: 'none',
   'border-radius': 'var(--radius-xs)',
   ...rowChipBox,
@@ -95,7 +95,7 @@ function FixCiButton(props: { taskId: string; prUrl: string; prNumber: number; r
           : 'No failed checks found.',
       );
     } catch (err) {
-      showNotification(`Could not collect failed checks: ${errMessage(err)}`);
+      showNotification(`Could not collect failed checks: ${errMessage(err)}`, { tone: 'error' });
     } finally {
       setBusy(false);
     }
@@ -214,16 +214,20 @@ export function TaskBranchInfoBar(props: TaskBranchInfoBarProps) {
       const action = store.editorCommand
         ? openInEditor(store.editorCommand, projectPath)
         : revealItemInDir(projectPath);
-      action.catch((err) => showNotification(`Could not open project folder: ${errMessage(err)}`));
+      action.catch((err) =>
+        showNotification(`Could not open project folder: ${errMessage(err)}`, { tone: 'error' }),
+      );
       return;
     }
     if (store.editorCommand && !modKey) {
       openInEditor(store.editorCommand, props.task.worktreePath).catch((err) =>
-        showNotification(`Editor failed: ${err instanceof Error ? err.message : 'unknown error'}`),
+        showNotification(`Editor failed: ${err instanceof Error ? err.message : 'unknown error'}`, {
+          tone: 'error',
+        }),
       );
     } else {
       revealItemInDir(props.task.worktreePath).catch((err) =>
-        showNotification(`Could not open folder: ${errMessage(err)}`),
+        showNotification(`Could not open folder: ${errMessage(err)}`, { tone: 'error' }),
       );
     }
   };
@@ -470,7 +474,7 @@ export function TaskBranchInfoBar(props: TaskBranchInfoBarProps) {
           style={{
             'align-items': 'center',
             gap: '4px',
-            color: theme.accent,
+            color: theme.accentLabel,
           }}
         >
           Existing worktree

@@ -77,18 +77,16 @@ export function ensureHiddenAgentTask(
 const mountedAgents = new WeakSet<object>();
 
 /**
- * Readies the task's agents for a terminal about to mount. A live session is
- * attached to again: restart and switch clear the flag for the one spawn that
- * replaces a session, and the next mount must not spawn a second time. A
- * session that exited is resumed by the mount, so its record is reset
- * the way a restart resets it, or the exit badge would sit over a live agent.
+ * Readies the task's agents for a terminal about to mount, which attaches to a
+ * live session. A session that exited is resumed by the mount, so its record
+ * is reset the way a restart resets it, or the exit badge would sit over a
+ * live agent.
  */
 export function rearmDocumentAgents(task: Task): void {
   for (const id of task.agentIds) {
     const agent = store.agents[id];
     if (!agent) continue;
     if (agent.status === 'exited') restartAgent(id, true);
-    else setStore('agents', id, 'attachExisting', true);
     // The process starts with its terminal's first mount, which can come long
     // after the task was created: until it has booted it is not idle, so a
     // prompt sent meanwhile waits instead of being typed into a starting CLI.
@@ -101,7 +99,7 @@ export function rearmDocumentAgents(task: Task): void {
  *  take focus and the send-prompt shortcut reaches them. */
 export function activateDocumentAgentTask(project: Project): void {
   const task = ensureDocumentAgentTask(project);
-  setActiveTask(task?.id ?? documentAgentTaskId(project.id));
+  setActiveTask(task?.id ?? documentAgentTaskId(project.id), { behindBoard: true });
 }
 
 function isOpenPanel(id: string | null): id is string {
@@ -114,7 +112,7 @@ function isOpenPanel(id: string | null): id is string {
 export function releaseDocumentAgentTask(previousId: string | null): void {
   if (!isDocumentAgentTaskId(store.activeTaskId)) return;
   const next = isOpenPanel(previousId) ? previousId : store.taskOrder.find(isOpenPanel);
-  if (next) setActiveTask(next);
+  if (next) setActiveTask(next, { behindBoard: true });
   else setStore({ activeTaskId: null, activeAgentId: null });
 }
 

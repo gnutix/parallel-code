@@ -9,6 +9,8 @@
 export interface ProjectChatSettings {
   /** The user closed Project chat on Plan; it shows again once they open it. */
   closed?: boolean;
+  /** The user closed Project chat on the project page; it shows again once they open it. */
+  closedOnPage?: boolean;
   /** Task report batches go to Project chat by themselves instead of waiting, staged; on unless `false`. */
   autoSendReports?: boolean;
   /** Its session starts with the app and is restarted after it exits; on unless `false`. */
@@ -19,6 +21,8 @@ export interface ProjectChatSettings {
   answerTaskQuestions?: boolean;
   /** Babysit turns on by itself for pull requests of the tasks it created; on unless `false`. */
   babysitTasks?: boolean;
+  /** Codex's automatic review answers what Codex asks, in it and in the tasks it starts; off unless `true`. */
+  codexAutoReview?: boolean;
   /** The user hid the tray's offer to send task reports automatically. */
   autoSendHintHidden?: boolean;
   /** The user hid the tray's offer to keep Project chat running. */
@@ -42,6 +46,7 @@ export function projectChatInvitation(projectName: string): { title: string; tex
 
 const DEFAULTS: Readonly<Record<ProjectChatSetting, boolean>> = {
   closed: false,
+  closedOnPage: false,
   // A coordinator that only hears of a finished task when the user forwards it
   // cannot keep track, so reports go to it and it stays up. A setting saved
   // before these defaults read `true` and so reads the same now.
@@ -54,6 +59,8 @@ const DEFAULTS: Readonly<Record<ProjectChatSetting, boolean>> = {
   answerTaskQuestions: false,
   // It works through the user's own pull requests, and merging stays with the user.
   babysitTasks: true,
+  // It decides for the user what may leave Codex's sandbox, so the user opts in.
+  codexAutoReview: false,
   autoSendHintHidden: false,
   keepRunningHintHidden: false,
   confirmTasksHintHidden: false,

@@ -1,12 +1,12 @@
 import { For, Show } from 'solid-js';
-import { sendPrompt, store } from '../store/store';
+import { ignoredFilesNote } from '../../electron/shared/file-list';
 import { bannerStyle, theme } from '../lib/theme';
 import type { Task } from '../store/types';
 import { overlapText } from '../lib/readiness-line';
-import { keepTimesSentence } from '../lib/rebase-prompt';
-import type { MergeState } from './merge-state';
+import type { BaseSync, MergeState } from './merge-state';
 import { GitBranchIcon, GitMergeIcon, SparkleIcon } from './icons';
-import { BaseSyncLine } from './BaseSyncLine';
+import { agentRunning, askAgentToRebase } from './ask-rebase';
+import { BaseSyncLine, syncLabel } from './BaseSyncLine';
 
 // Neutral even with conflicts: the banner carries the urgency, and full-strength
 // text, not an accent fill, marks the suggested route.
@@ -32,18 +32,23 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
   const base = () => props.state.baseBranchName();
   // Other uncommitted changes are stashed and put back around the sync.
   const overlap = () => props.state.uncommittedOverlap();
+  const isIgnoredInWay = (kind: BaseSync) => props.state.ignoredBy(kind).length > 0;
   // Undefined when the overlap is unknown: then neither overlap line shows.
   const baseOverlap = () =>
     props.state.hasConflicts() ? undefined : props.state.mergeStatus()?.overlapping_files;
-  const blocked = () => props.state.syncing() !== null || overlap().length > 0;
-  const blockedTitle = (action: string) =>
-    overlap().length ? `Commit or stash your changes before you ${action}` : undefined;
-  const agentRunning = () =>
-    props.task.agentIds.length > 0 &&
-    store.agents[props.state.selectedAgentId()]?.status === 'running';
-  // Conflicts, a stopped attempt, or uncommitted overlap need the full banner; else one quiet line.
+  // What a merge would overwrite, a rebase would too.
+  const inTheWay = () => overlap().length > 0 || isIgnoredInWay('rebase');
+  const mergeOnly = () => isIgnoredInWay('rebase') && !isIgnoredInWay('merge');
+  const blocked = (kind: BaseSync) =>
+    props.state.worktreeBusy() || overlap().length > 0 || isIgnoredInWay(kind);
+  const blockedTitle = (kind: BaseSync) => {
+    if (overlap().length) return `Commit or stash your changes before you ${kind}`;
+    return isIgnoredInWay(kind) ? `Move the files in the way before you ${kind}` : undefined;
+  };
+  const canAsk = () => agentRunning(props.task, props.state);
+  // Conflicts, a stopped attempt, or files in the way need the full banner; else one quiet line.
   const needsAttention = () =>
-    props.state.hasConflicts() || props.state.syncConflict() !== null || overlap().length > 0;
+    props.state.hasConflicts() || props.state.syncConflict() !== null || inTheWay();
   const agentSuggested = () => props.state.hasConflicts() || props.state.syncConflict() !== null;
   // The merge check found no conflicts, so a single merge commit should go through
   // where replaying the branch commit by commit did not. A check that could not run
@@ -52,28 +57,13 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
     props.state.syncConflict() === 'rebase' &&
     !props.state.hasConflicts() &&
     !props.state.mergeStatus()?.conflicts_unknown;
-  const askAgent = async () => {
-    // Read before closing the dialog, which ends this banner while git is asked.
-    const { id: taskId, worktreePath } = props.task;
-    const agentId = props.state.selectedAgentId();
-    const branch = base();
-    const conflicts = props.state.mergeStatus()?.conflicting_files ?? [];
-    const prompt = conflicts.length
-      ? `rebase on ${branch} branch and resolve the conflicts in ${conflicts.join(', ')}`
-      : props.state.syncConflict()
-        ? `rebase on ${branch} branch and resolve the conflicts`
-        : `rebase on ${branch} branch`;
-    props.onDone();
-    try {
-      const keepTimes = await keepTimesSentence(worktreePath, branch);
-      await sendPrompt(taskId, agentId, keepTimes ? `${prompt}. ${keepTimes}` : prompt);
-    } catch (err) {
-      console.error('Failed to send rebase prompt:', err);
-    }
-  };
+  const askAgent = () => void askAgentToRebase(props.task, props.state, props.onDone);
+
+  // Hidden while the status reloads after a sync, which outdates it. A commit does not.
+  const outdated = () => props.state.mergeStatus.loading && !props.state.committing();
 
   return (
-    <Show when={!props.state.mergeStatus.loading && props.state.mergeStatus()}>
+    <Show when={!outdated() && props.state.mergeStatus()}>
       {(status) => (
         <Show when={status().main_ahead_count > 0}>
           <Show
@@ -83,8 +73,8 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
                 task={props.task}
                 state={props.state}
                 aheadCount={status().main_ahead_count}
-                agentRunning={agentRunning()}
-                onAskAgent={() => void askAgent()}
+                agentRunning={canAsk()}
+                onAskAgent={askAgent}
               />
             }
           >
@@ -147,6 +137,16 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
                   them too.
                 </div>
               </Show>
+              <Show when={isIgnoredInWay('rebase')}>
+                <div style={{ 'margin-top': '4px', 'overflow-wrap': 'anywhere' }}>
+                  {ignoredFilesNote(
+                    mergeOnly() ? 'rebase' : 'update',
+                    props.task.worktreePath,
+                    props.state.ignoredBy('rebase'),
+                  )}
+                  {mergeOnly() && ' A merge leaves them alone.'}
+                </div>
+              </Show>
               <div
                 style={{
                   'margin-top': '8px',
@@ -159,37 +159,38 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
                 <button
                   class="btn-with-icon"
                   type="button"
-                  disabled={blocked()}
+                  disabled={blocked('rebase')}
                   onClick={() => void props.state.syncWithBase('rebase')}
                   title={
                     blockedTitle('rebase') ?? `Replay this branch's commits on top of ${base()}`
                   }
-                  style={buttonStyle(!agentSuggested(), blocked())}
+                  style={buttonStyle(!agentSuggested() && !mergeOnly(), blocked('rebase'))}
                 >
                   <GitBranchIcon size={12} />
-                  {props.state.syncing() === 'rebase' ? 'Rebasing…' : 'Rebase'}
+                  {syncLabel(props.state, 'rebase') ?? 'Rebase'}
                 </button>
                 <button
                   class="btn-with-icon"
                   type="button"
-                  disabled={blocked()}
+                  disabled={blocked('merge')}
                   onClick={() => void props.state.syncWithBase('merge')}
                   title={
                     blockedTitle('merge') ??
                     `Add a merge commit that brings ${base()} into this branch; history stays as it is`
                   }
-                  style={buttonStyle(false, blocked())}
+                  style={buttonStyle(!agentSuggested() && mergeOnly(), blocked('merge'))}
                 >
                   <GitMergeIcon size={12} />
-                  {props.state.syncing() === 'merge' ? 'Merging…' : 'Merge'}
+                  {syncLabel(props.state, 'merge') ?? 'Merge'}
                 </button>
-                <Show when={agentRunning()}>
+                <Show when={canAsk()}>
                   <button
                     class="btn-with-icon"
                     type="button"
-                    onClick={() => void askAgent()}
+                    disabled={props.state.worktreeBusy()}
+                    onClick={askAgent}
                     title="Close the dialog and ask the agent to rebase"
-                    style={buttonStyle(agentSuggested())}
+                    style={buttonStyle(agentSuggested(), props.state.worktreeBusy())}
                   >
                     <SparkleIcon size={12} />
                     Rebase with AI
@@ -200,7 +201,7 @@ export function MergeConflictBanner(props: { task: Task; state: MergeState; onDo
                 <div style={{ 'margin-top': '6px', color: theme.error }}>
                   {props.state.syncError()}
                   <Show when={mergeInstead()}>
-                    {` Merge ${base()} into the branch instead${agentRunning() ? ', or rebase with AI' : ''}.`}
+                    {` Merge ${base()} into the branch instead${canAsk() ? ', or rebase with AI' : ''}.`}
                   </Show>
                 </div>
               </Show>

@@ -1,4 +1,4 @@
-import { spawnTask } from '../task-cpu/controller.js';
+import { spawnTask } from '../task-resources/controller.js';
 import { trackOwnedProcess } from './process-owners.js';
 import { closeSync, openSync } from 'fs';
 import { readFile } from 'fs/promises';
@@ -79,6 +79,8 @@ function spawnServer(opts: ServeOptions): () => string | undefined {
         env: { ...opts.env, PORT: String(opts.port) },
         detached: true,
         stdio: ['ignore', log, log],
+        taskGroup: opts.taskId,
+        forksAtOnce: true,
       }),
       { kind: 'task', taskId: opts.taskId },
     );

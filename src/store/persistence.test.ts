@@ -6,6 +6,7 @@ import {
   DEFAULT_INDEPENDENT_TASKS_PER_CREATOR,
   MAX_INDEPENDENT_TASKS_PER_CREATOR,
 } from '../lib/coordinator-limits';
+import { DEFAULT_INACTIVE_COLUMN_OPACITY } from '../lib/look';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentDef } from '../ipc/types';
 import type { PersistedTask, Project } from './types';
@@ -21,7 +22,7 @@ vi.mock('../lib/ipc', () => ({
 
 import { loadState, resolveIncomingPanelUserSize, saveState } from './persistence';
 import { setStore, store } from './core';
-import { setAskCodeProvider } from './ui';
+import { setAskCodeProvider, setInactiveColumnOpacity, setTilesEnabled } from './ui';
 import { codeProjects } from './projects';
 import { documentEntries } from '../documents/document-list';
 import { IPC } from '../../electron/ipc/channels';
@@ -1020,6 +1021,30 @@ describe('completion report persistence', () => {
       expect(saved.tasks[taskId].createdByTaskId).toBe('kanban-agent-project-1');
       expect(saved.tasks[taskId].coordinatorMessagesHeld).toBe(true);
     }
+  });
+
+  it('keeps that the user wants a merged task to stay, for active and collapsed tasks', async () => {
+    const kept = { ...persistedTask(agentDef()), keptAfterMerge: true };
+    mockInvoke.mockResolvedValueOnce(
+      JSON.stringify({
+        projects: [{ id: 'project-1', name: 'Repo', path: '/repo', color: 'hsl(0, 70%, 75%)' }],
+        taskOrder: ['task-1'],
+        collapsedTaskOrder: ['task-2'],
+        tasks: { 'task-1': kept, 'task-2': { ...kept, id: 'task-2', collapsed: true } },
+        activeTaskId: 'task-1',
+        sidebarVisible: true,
+      }),
+    );
+    await loadState();
+    expect(store.tasks['task-1'].keptAfterMerge).toBe(true);
+    expect(store.tasks['task-2'].keptAfterMerge).toBe(true);
+    await saveState();
+    const savedCall = [...mockInvoke.mock.calls]
+      .reverse()
+      .find(([channel]) => channel === IPC.SaveAppState);
+    const saved = JSON.parse(savedCall?.[1].json);
+    expect(saved.tasks['task-1'].keptAfterMerge).toBe(true);
+    expect(saved.tasks['task-2'].keptAfterMerge).toBe(true);
   });
 
   it('keeps the model a Project chat card starts with across a restart', async () => {
@@ -2339,6 +2364,77 @@ describe('usage meter display persistence', () => {
   });
 });
 
+describe('inactive column opacity persistence', () => {
+  const savedState = async () => {
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await saveState();
+    const call = mockInvoke.mock.calls.findLast(([channel]) => channel === IPC.SaveAppState);
+    return JSON.parse(call?.[1].json);
+  };
+
+  it.each([undefined, null, '0.75', 0, 0.05, 1.5])(
+    'uses the default for a missing or unusable value (%s)',
+    async (value) => {
+      setStore('inactiveColumnOpacity', 0.3);
+      mockInvoke.mockResolvedValueOnce(basePayload({ inactiveColumnOpacity: value }));
+
+      await loadState();
+
+      expect(store.inactiveColumnOpacity).toBe(DEFAULT_INACTIVE_COLUMN_OPACITY);
+    },
+  );
+
+  it('raises a saved 60%, the former default, once', async () => {
+    mockInvoke.mockResolvedValueOnce(basePayload({ inactiveColumnOpacity: 0.6 }));
+    await loadState();
+    expect(store.inactiveColumnOpacity).toBe(DEFAULT_INACTIVE_COLUMN_OPACITY);
+
+    // Picked again afterwards, it is the user's choice and stays.
+    setInactiveColumnOpacity(0.6);
+    const saved = await savedState();
+    expect(saved).toMatchObject({ inactiveColumnOpacity: 0.6, inactiveColumnOpacityRaised: true });
+    mockInvoke.mockResolvedValueOnce(JSON.stringify(saved));
+    await loadState();
+    expect(store.inactiveColumnOpacity).toBe(0.6);
+  });
+
+  it.each([0.1, 0.55, 0.65, 0.75, 1])('keeps any other saved value (%s)', async (value) => {
+    mockInvoke.mockResolvedValueOnce(basePayload({ inactiveColumnOpacity: value }));
+
+    await loadState();
+
+    expect(store.inactiveColumnOpacity).toBe(value);
+    expect((await savedState()).inactiveColumnOpacity).toBe(value);
+  });
+});
+
+describe('sidebar in a narrow window persistence', () => {
+  it('keeps a sidebar opened there over a restart', async () => {
+    setStore('sidebarInNarrowWindow', true);
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await saveState();
+    const call = mockInvoke.mock.calls.findLast(([channel]) => channel === IPC.SaveAppState);
+    setStore('sidebarInNarrowWindow', false);
+
+    mockInvoke.mockResolvedValueOnce(call?.[1].json);
+    await loadState();
+
+    expect(store.sidebarInNarrowWindow).toBe(true);
+  });
+
+  it.each([undefined, null, 'true', 1])(
+    'hides it for a missing or unusable value (%s)',
+    async (value) => {
+      setStore('sidebarInNarrowWindow', true);
+      mockInvoke.mockResolvedValueOnce(basePayload({ sidebarInNarrowWindow: value }));
+
+      await loadState();
+
+      expect(store.sidebarInNarrowWindow).toBe(false);
+    },
+  );
+});
+
 describe('coordinator control hint persistence', () => {
   it('does not persist dismissed=false', async () => {
     setStore('coordinatorControlHintDismissed', false);
@@ -2462,20 +2558,20 @@ describe('auto-start remote access persistence', () => {
 
 describe('projects section collapsed persistence', () => {
   it('defaults to expanded when not in saved state', async () => {
-    setStore('projectsCollapsed', true);
+    setStore('documentsCollapsed', true);
     mockInvoke.mockResolvedValueOnce(basePayload());
 
     await loadState();
 
-    expect(store.projectsCollapsed).toBe(false);
+    expect(store.documentsCollapsed).toBe(false);
   });
 
-  it('restores projectsCollapsed=true from saved state', async () => {
-    mockInvoke.mockResolvedValueOnce(basePayload({ projectsCollapsed: true }));
+  it('restores documentsCollapsed=true from saved state', async () => {
+    mockInvoke.mockResolvedValueOnce(basePayload({ documentsCollapsed: true }));
 
     await loadState();
 
-    expect(store.projectsCollapsed).toBe(true);
+    expect(store.documentsCollapsed).toBe(true);
   });
 
   it.each([
@@ -2483,61 +2579,85 @@ describe('projects section collapsed persistence', () => {
     ['number', 1],
     ['null', null],
     ['object', { collapsed: true }],
-  ])('ignores a non-boolean projectsCollapsed value (%s)', async (_label, value) => {
-    setStore('projectsCollapsed', true);
-    mockInvoke.mockResolvedValueOnce(basePayload({ projectsCollapsed: value }));
+  ])('ignores a non-boolean documentsCollapsed value (%s)', async (_label, value) => {
+    setStore('documentsCollapsed', true);
+    mockInvoke.mockResolvedValueOnce(basePayload({ documentsCollapsed: value }));
 
     await loadState();
 
-    expect(store.projectsCollapsed).toBe(false);
+    expect(store.documentsCollapsed).toBe(false);
   });
 
   it('persists the collapsed flag through saveState', async () => {
-    setStore('projectsCollapsed', true);
+    setStore('documentsCollapsed', true);
     mockInvoke.mockResolvedValueOnce(undefined);
 
     await saveState();
 
     const saved = JSON.parse(mockInvoke.mock.calls[0][1].json);
-    expect(saved.projectsCollapsed).toBe(true);
+    expect(saved.documentsCollapsed).toBe(true);
   });
 });
 
-describe('workspace tools collapsed persistence', () => {
-  it('defaults to expanded when not in saved state', async () => {
-    setStore('workspaceToolsCollapsed', true);
+describe('hiding idle projects persistence', () => {
+  it('shows every project when not in saved state', async () => {
+    setStore('sidebarHidesIdleProjects', true);
     mockInvoke.mockResolvedValueOnce(basePayload());
 
     await loadState();
 
-    expect(store.workspaceToolsCollapsed).toBe(false);
+    expect(store.sidebarHidesIdleProjects).toBe(false);
   });
 
-  it('restores the collapsed state', async () => {
-    mockInvoke.mockResolvedValueOnce(basePayload({ workspaceToolsCollapsed: true }));
+  it('restores sidebarHidesIdleProjects=true from saved state', async () => {
+    mockInvoke.mockResolvedValueOnce(basePayload({ sidebarHidesIdleProjects: true }));
 
     await loadState();
 
-    expect(store.workspaceToolsCollapsed).toBe(true);
+    expect(store.sidebarHidesIdleProjects).toBe(true);
   });
 
-  it('ignores a non-boolean value', async () => {
-    setStore('workspaceToolsCollapsed', true);
-    mockInvoke.mockResolvedValueOnce(basePayload({ workspaceToolsCollapsed: 'yes' }));
+  it.each([
+    ['string', 'true'],
+    ['number', 1],
+    ['null', null],
+  ])('ignores a non-boolean sidebarHidesIdleProjects value (%s)', async (_label, value) => {
+    setStore('sidebarHidesIdleProjects', true);
+    mockInvoke.mockResolvedValueOnce(basePayload({ sidebarHidesIdleProjects: value }));
 
     await loadState();
 
-    expect(store.workspaceToolsCollapsed).toBe(false);
+    expect(store.sidebarHidesIdleProjects).toBe(false);
   });
 
-  it('persists the collapsed flag through saveState', async () => {
-    setStore('workspaceToolsCollapsed', true);
+  it.each([true, false])('saves the toggle through saveState (%s)', async (hide) => {
+    setStore('sidebarHidesIdleProjects', hide);
     mockInvoke.mockResolvedValueOnce(undefined);
 
     await saveState();
 
     const saved = JSON.parse(mockInvoke.mock.calls[0][1].json);
-    expect(saved.workspaceToolsCollapsed).toBe(true);
+    expect(saved.sidebarHidesIdleProjects).toBe(hide || undefined);
+    setStore('sidebarHidesIdleProjects', false);
+  });
+});
+
+describe('favorite project persistence', () => {
+  it('restores a favorite and rejects malformed values', async () => {
+    mockInvoke.mockResolvedValueOnce(
+      basePayload({
+        projects: [
+          { id: 'p1', name: 'Repo', path: '/repo', color: '#abc', favorite: true },
+          { id: 'p2', name: 'Other', path: '/other', color: '#def', favorite: 'yes' },
+        ],
+      }),
+    );
+
+    await loadState();
+
+    const byId = (id: string) => store.projects.find((p) => p.id === id);
+    expect(byId('p1')?.favorite).toBe(true);
+    expect(byId('p2')?.favorite).toBeUndefined();
   });
 });
 
@@ -3694,6 +3814,41 @@ it("gives a sub-task saved without them its Docker coordinator's container setti
   });
 });
 
+it('keeps that a sub-task holds code from outside, also once detached or collapsed', async () => {
+  const parent = { ...persistedTask(agentDef()), githubUrl: 'https://github.com/o/r/pull/5' };
+  // Saved before sub-tasks recorded it.
+  const child = { ...persistedTask(agentDef()), id: 'pr-child', coordinatedBy: parent.id };
+  const detached = { ...persistedTask(agentDef()), id: 'pr-detached', foreignCode: true };
+  const collapsed = {
+    ...persistedTask(agentDef()),
+    id: 'pr-collapsed',
+    collapsed: true,
+    foreignCode: true,
+  };
+  mockInvoke.mockResolvedValueOnce(
+    JSON.stringify({
+      projects: [{ id: 'project-1', name: 'Repo', path: '/repo', color: '' }],
+      taskOrder: [parent.id, child.id, detached.id],
+      collapsedTaskOrder: [collapsed.id],
+      tasks: {
+        [parent.id]: parent,
+        [child.id]: child,
+        [detached.id]: detached,
+        [collapsed.id]: collapsed,
+      },
+    }),
+  );
+  await loadState();
+  await saveState();
+  const save = mockInvoke.mock.calls.findLast(([channel]) => channel === IPC.SaveAppState);
+  const saved = JSON.parse(save?.[1].json).tasks;
+  for (const { id } of [child, detached, collapsed]) {
+    expect(store.tasks[id].foreignCode).toBe(true);
+    expect(saved[id].foreignCode).toBe(true);
+  }
+  expect(store.tasks[parent.id].foreignCode).toBeUndefined();
+});
+
 it('keeps extra folders on projects and on open and collapsed tasks', async () => {
   const open = {
     ...persistedTask(agentDef()),
@@ -3732,6 +3887,34 @@ it('keeps extra folders on projects and on open and collapsed tasks', async () =
   expect(saved.projects[0].extraFolders).toEqual(['/home/me/web']);
   expect(saved.tasks[open.id].extraFolders).toEqual(['/home/me/web']);
   expect(saved.tasks[collapsed.id].extraFolders).toEqual(['/home/me/api']);
+});
+
+it('keeps on open and collapsed tasks who answers what Codex asks', async () => {
+  const saved = (id: string, extra: Record<string, unknown>) => ({
+    ...persistedTask(agentDef()),
+    id,
+    ...extra,
+  });
+  const tasks = {
+    open: saved('open', { codexAutoReview: true }),
+    collapsed: saved('collapsed', { codexAutoReview: false, collapsed: true }),
+    broken: saved('broken', { codexAutoReview: 'yes' }),
+  };
+  mockInvoke.mockResolvedValueOnce(
+    JSON.stringify({
+      projects: [{ id: 'project-1', name: 'Repo', path: '/repo', color: '' }],
+      taskOrder: ['open', 'broken'],
+      collapsedTaskOrder: ['collapsed'],
+      tasks,
+    }),
+  );
+  await loadState();
+  const reviewed = (list: Record<string, { codexAutoReview?: boolean }>) =>
+    Object.keys(tasks).map((id) => list[id].codexAutoReview);
+  expect(reviewed(store.tasks)).toEqual([true, false, undefined]);
+  await saveState();
+  const save = mockInvoke.mock.calls.findLast(([channel]) => channel === IPC.SaveAppState);
+  expect(reviewed(JSON.parse(save?.[1].json).tasks)).toEqual([true, false, undefined]);
 });
 
 it('restores a child with a missing parent independently without losing its work', async () => {
@@ -4176,6 +4359,8 @@ describe('timed snooze persistence', () => {
 });
 
 describe('board layout persistence', () => {
+  afterEach(() => setStore({ tilesEnabled: true, tilesChosen: false, focusMode: false }));
+
   function stateWith(extra: Record<string, unknown>): string {
     return JSON.stringify({
       projects: [],
@@ -4199,6 +4384,51 @@ describe('board layout persistence', () => {
     await saveState();
     const saved = JSON.parse(mockInvoke.mock.calls.at(-1)?.[1].json);
     expect(saved.boardSidePanelLeft).toBe(true);
+  });
+
+  it('keeps tiles on for older state without saving that as a choice', async () => {
+    mockInvoke.mockResolvedValueOnce(stateWith({}));
+    await loadState();
+    expect(store.tilesEnabled).toBe(true);
+    expect(store.focusMode).toBe(false);
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await saveState();
+    const saved = JSON.parse(mockInvoke.mock.calls.at(-1)?.[1].json);
+    expect(saved).not.toHaveProperty('tilesEnabled');
+  });
+
+  it('starts in focus with tiles turned off, also without a task', async () => {
+    mockInvoke.mockResolvedValueOnce(stateWith({ tilesEnabled: false }));
+    await loadState();
+    expect(store.tilesEnabled).toBe(false);
+    expect(store.focusMode).toBe(true);
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await saveState();
+    const saved = JSON.parse(mockInvoke.mock.calls.at(-1)?.[1].json);
+    expect(saved.tilesEnabled).toBe(false);
+  });
+
+  it('saves the tiles setting once it is changed, off or back on', async () => {
+    for (const enabled of [false, true]) {
+      setTilesEnabled(enabled);
+      mockInvoke.mockResolvedValueOnce(undefined);
+      await saveState();
+      const saved = JSON.parse(mockInvoke.mock.calls.at(-1)?.[1].json);
+      expect(saved.tilesEnabled).toBe(enabled);
+    }
+  });
+
+  it('remembers tiles turned on by choice, for when they are off by default', async () => {
+    mockInvoke.mockResolvedValueOnce(stateWith({ tilesEnabled: true }));
+    await loadState();
+    expect(store.tilesEnabled).toBe(true);
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await saveState();
+    const saved = JSON.parse(mockInvoke.mock.calls.at(-1)?.[1].json);
+    expect(saved.tilesEnabled).toBe(true);
   });
 
   it('defaults the side panel side for older state', async () => {

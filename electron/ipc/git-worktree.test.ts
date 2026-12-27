@@ -3,8 +3,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { archive, electronPath, printedInElectron } from './electron-test-helpers.js';
 import {
   createWorktree,
   ensureClaudeSandboxFiles,
@@ -81,7 +82,34 @@ function initBareRootWorkspaceRepository(): string {
   return root;
 }
 
+/**
+ * A developer's own ignore rules would hide the very files these tests look
+ * for, and their hooks or signing would break commits. Git reads the default
+ * ignore file from XDG_CONFIG_HOME even when GIT_CONFIG_GLOBAL is set.
+ */
+function useCleanGlobalGitConfig(): void {
+  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'parallel-code-git-config-'));
+  tempDirs.push(configHome);
+  const configFile = path.join(configHome, 'gitconfig');
+  fs.writeFileSync(
+    configFile,
+    [
+      '[user]',
+      'name = Parallel Code Tests',
+      'email = tests@parallel-code.local',
+      '[init]',
+      'defaultBranch = main',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  vi.stubEnv('GIT_CONFIG_GLOBAL', configFile);
+  vi.stubEnv('XDG_CONFIG_HOME', configHome);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+}
+
 beforeEach(() => {
+  useCleanGlobalGitConfig();
   for (const name of localGitEnvVars) {
     inheritedGitEnv.set(name, process.env[name]);
     Reflect.deleteProperty(process.env, name);
@@ -89,6 +117,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const [name, value] of inheritedGitEnv) {
     if (value === undefined) Reflect.deleteProperty(process.env, name);
     else process.env[name] = value;
@@ -416,7 +445,8 @@ describe('createWorktree', () => {
       return result;
     });
     try {
-      await vi.waitFor(() => expect(copySpy).toHaveBeenCalled());
+      // Git makes the worktree first, which takes a busy Windows machine more than a second.
+      await vi.waitFor(() => expect(copySpy).toHaveBeenCalled(), { timeout: 10_000 });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(finished).toBe(false);
     } finally {
@@ -432,7 +462,7 @@ describe('createWorktree', () => {
     expect(fs.readFileSync(path.join(target, 'settings.local.json'), 'utf8')).toBe('{}\n');
     expect(fs.existsSync(path.join(target, 'plans'))).toBe(false);
     expect(fs.existsSync(path.join(target, 'steps.json'))).toBe(false);
-  });
+  }, 20_000);
 
   it('git-excludes the worktree container so the project root stays clean', async () => {
     const root = initRepository();
@@ -626,6 +656,56 @@ describe('createWorktree copy mode', () => {
     expect(fs.existsSync(worktreePath)).toBe(false);
     expect(fs.readFileSync(precious, 'utf8')).toBe('initial\n');
     expect(fs.existsSync(path.join(root, 'config', 'local.json'))).toBe(true);
+  });
+
+  // As npm, pnpm and agents link folders on Windows.
+  it('removes junctions with the worktree, but not what they lead to', async () => {
+    const root = ignoredRepository();
+    const library = path.join(root, 'library');
+    fs.mkdirSync(library);
+    fs.writeFileSync(path.join(library, 'index.js'), 'library\n');
+    const { path: worktreePath } = await createWorktree(root, 'task/junctions', []);
+    const own = path.join(worktreePath, 'a-package');
+    fs.mkdirSync(own);
+    fs.symlinkSync(library, path.join(worktreePath, 'library'), 'junction');
+    // The folder of this one goes first.
+    fs.symlinkSync(own, path.join(worktreePath, 'z-link'), 'junction');
+
+    await removeWorktree(root, 'task/junctions', true, worktreePath);
+
+    expect(fs.existsSync(worktreePath)).toBe(false);
+    expect(fs.readFileSync(path.join(library, 'index.js'), 'utf8')).toBe('library\n');
+  });
+
+  it('says what is in use on Windows, rather than that a container left it behind', async () => {
+    const root = ignoredRepository();
+    const { path: worktreePath } = await createWorktree(root, 'task/in-use', []);
+    const onWindows = new Map<PropertyKey, unknown>([
+      ['platform', 'win32'],
+      ['getuid', undefined],
+      ['getgid', undefined],
+    ]);
+    vi.stubGlobal(
+      'process',
+      new Proxy(process, {
+        get: (target, key) => (onWindows.has(key) ? onWindows.get(key) : Reflect.get(target, key)),
+      }),
+    );
+    const inUse = "EBUSY: resource busy or locked, unlink 'C:\\task\\log.txt'";
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValue(new Error(inUse));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      rm.mockRestore();
+    });
+
+    const removal = expect(removeWorktree(root, 'task/in-use', true, worktreePath)).rejects.toThrow(
+      inUse,
+    );
+    await vi.waitFor(() => expect(rm).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await removal;
   });
 
   it('copies what a top-level symlinked entry points at, so the copy never dangles', async () => {
@@ -1061,4 +1141,78 @@ describe('ensureClaudeSandboxFiles', () => {
       fs.readFileSync(path.join(worktreePath, '.claude', 'skills', 'example.md'), 'utf8'),
     ).toBe('# example skill\n');
   });
+});
+
+const electron = electronPath();
+
+// Electron's own `fs` takes an `.asar` archive for a folder. Node's does not, so the tests above
+// cannot tell whether archives arrive in a worktree.
+describe.skipIf(!electron)('createWorktree in Electron', () => {
+  function write(root: string, file: string, content: string | Buffer): void {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  }
+
+  /** Runs `createWorktree` in Electron and returns the path of the worktree. */
+  function createInElectron(root: string, copyDirs: string[]): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parallel-code-in-electron-'));
+    tempDirs.push(dir);
+    const args = JSON.stringify([root, 'task/archives', [], 'main', false, copyDirs]);
+    const code = `import { createWorktree } from './git-worktree.js';
+      createWorktree(...${args}).then(({ path }) => console.log(path));`;
+    return printedInElectron(electron ?? '', code, dir).trim();
+  }
+
+  it('copies a folder with an archive in it completely', () => {
+    const root = initRepository();
+    const archived = path.join('release', 'unpacked', 'resources', 'app.asar');
+    write(root, archived, archive());
+    write(root, 'release/unpacked/version', '1.0.0');
+    write(root, 'release/builder.yml', 'x');
+    fs.symlinkSync('builder.yml', path.join(root, 'release', 'latest.yml'));
+    const built = new Date('2020-01-02T03:04:05Z');
+    fs.utimesSync(path.join(root, archived), built, built);
+
+    const worktree = createInElectron(root, ['release']);
+
+    const list = (dir: string): string[] =>
+      fs.readdirSync(path.join(dir, 'release'), { recursive: true, encoding: 'utf8' }).sort();
+    expect(list(worktree)).toEqual(list(root));
+    expect(fs.readFileSync(path.join(worktree, archived))).toEqual(archive());
+    expect(fs.statSync(path.join(worktree, archived)).mtime).toEqual(built);
+    expect(fs.readlinkSync(path.join(worktree, 'release', 'latest.yml'))).toBe('builder.yml');
+  }, 30_000);
+
+  it('copies an archive that is an entry of its own, or that an entry links to', () => {
+    const root = initRepository();
+    write(root, 'app.asar', archive());
+    // Electron's own `fs` cannot read this one, and fails even when it looks at the link.
+    write(root, 'shared/linked.asar', 'no archive');
+    fs.symlinkSync(path.join('shared', 'linked.asar'), path.join(root, 'linked.asar'));
+
+    const worktree = createInElectron(root, ['app.asar', 'linked.asar']);
+
+    expect(fs.readFileSync(path.join(worktree, 'app.asar'))).toEqual(archive());
+    expect(fs.readFileSync(path.join(worktree, 'linked.asar'), 'utf8')).toBe('no archive');
+  }, 30_000);
+
+  it('seeds .claude with archives, but never over what the checkout has', () => {
+    const root = initRepository();
+    // Electron's own `fs` cannot read this one either, and finds nothing in its place.
+    write(root, '.claude/tracked.asar', 'committed');
+    git(root, ['add', '.claude']);
+    git(root, ['commit', '-m', 'archive']);
+    write(root, '.claude/tracked.asar', archive());
+    write(root, '.claude/tools/default_app.asar', archive());
+    write(root, '.claude/tools/readme.md', 'x');
+
+    const claudeDir = path.join(createInElectron(root, []), '.claude');
+
+    expect(fs.readdirSync(path.join(claudeDir, 'tools')).sort()).toEqual([
+      'default_app.asar',
+      'readme.md',
+    ]);
+    expect(fs.readFileSync(path.join(claudeDir, 'tools', 'default_app.asar'))).toEqual(archive());
+    expect(fs.readFileSync(path.join(claudeDir, 'tracked.asar'), 'utf8')).toBe('committed');
+  }, 30_000);
 });

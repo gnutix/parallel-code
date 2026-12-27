@@ -81,6 +81,8 @@ const staleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const interruptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const promptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const suppressToolEventsUntil = new Map<string, number>();
+// Outlives the status, which every prompt sent and every exit clears.
+const promptedAt = new Map<string, number>();
 // Retain retirement sequences so an in-flight snapshot cannot revive an exit.
 const observationSequences = new Map<string, number>();
 let snapshotSequence = -1;
@@ -157,10 +159,12 @@ function setHookStatus(
   if (event.event === 'Interrupt')
     suppressToolEventsUntil.set(event.agentId, event.at + INTERRUPT_SUPPRESS_MS);
   const pingTurn = isKeepWarmTurnAt(event.agentId, event.at);
-  // A new turn means Project chat got an answer, typed straight into its terminal included;
-  // a keep-warm ping answers nothing.
-  if (event.event === 'UserPromptSubmit' && !pingTurn)
+  // A keep-warm ping is no use of the task, and answers nothing.
+  if (event.event === 'UserPromptSubmit' && !pingTurn) {
+    promptedAt.set(event.agentId, event.at);
+    // A new turn means Project chat got an answer, typed straight into its terminal included.
     clearProjectChatDecision(event.taskId, event.at);
+  }
   setStatus(event.agentId, {
     ...status,
     // Its "ok" is not what the agent last said to the user.
@@ -318,6 +322,11 @@ function scheduleInterrupt(agentId: string, baseline: number): void {
       });
     }, INTERRUPT_SETTLE_MS),
   );
+}
+
+/** When the agent last reported a prompt, one sent from a phone included; 0 if it never did. */
+export function agentPromptedAt(agentId: string): number {
+  return promptedAt.get(agentId) ?? 0;
 }
 
 export function getAgentHookStatus(agentId: string): AgentHookStatus | null {

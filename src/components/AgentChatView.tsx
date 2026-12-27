@@ -42,6 +42,7 @@ import {
   clearInitialPrompt,
 } from '../store/tasks';
 import { registerAction, unregisterAction } from '../store/focus';
+import { createFocusWhenReady } from '../lib/focus-when-ready';
 import { registerFocusFn, unregisterFocusFn, setTaskFocusedPanel } from '../store/focused-panel';
 import type { Task } from '../store/types';
 import { isLandedTaskState } from '../store/landing';
@@ -129,6 +130,10 @@ export function AgentChatView(props: {
   let root: HTMLDivElement | undefined;
   let disposed = false;
   const [connecting, setConnecting] = createSignal<'starting' | 'sending-initial'>();
+  const composerDisabled = () =>
+    connecting() === 'starting' ||
+    (connecting() === 'sending-initial' && state()?.status !== 'working') ||
+    isLandedTaskState(props.task.landingState);
   const channel = new Channel<ChatStateMessage>();
   channel.onmessage = (message) => {
     if (disposed || !store.agents[props.agentId]) return;
@@ -230,6 +235,7 @@ export function AgentChatView(props: {
         // Flags such as --chrome from "Resume with flags…"; Codex's app-server takes none.
         extraArgs: provider() === 'claude' ? agent.def.extra_args : undefined,
         extraFolders: props.task.extraFolders,
+        autoReview: props.task.codexAutoReview,
         channelId: channel.id,
         // As for the terminal: lists the tools; each consult checks the setting when it starts.
         consultTools: store.consultEnabled || isKanbanAgentTaskId(props.task.id),
@@ -262,7 +268,7 @@ export function AgentChatView(props: {
         }
       }
     } catch (error) {
-      if (!disposed) setConnectError(String(error));
+      if (!disposed) setConnectError(errMessage(error));
     } finally {
       setConnecting(undefined);
     }
@@ -363,7 +369,7 @@ export function AgentChatView(props: {
       setStore('tasks', props.task.id, 'chatPermissionMode', mode);
       void saveState();
     } catch (error) {
-      setActionError(String(error));
+      setActionError(errMessage(error));
       throw error;
     }
   }
@@ -421,6 +427,12 @@ export function AgentChatView(props: {
       !isHiddenAgentTaskId(props.task.id)
     );
   }
+  async function isMissing(path: string): Promise<boolean> {
+    const file = resolveLinkedFile(path, props.task.worktreePath);
+    return (
+      !!file && !(await invoke<boolean>(IPC.CheckPathExists, { path: file }).catch(() => true))
+    );
+  }
   function reviewFile(path?: string) {
     props.onReview?.(path ? relativePath(path) : undefined);
   }
@@ -459,11 +471,23 @@ export function AgentChatView(props: {
       const opened = () => {
         if (request === fileOpenRequest) setActionError('');
       };
-      const failed = (error: unknown) => setActionError(String(error));
+      const failed = (error: unknown) => setActionError(errMessage(error));
       const relative = relativePath(terminalLinkFilePath(path)).replace(/^\.\//, '');
       const line = terminalLinkLine(path);
       const editorCommand = store.editorCommand.trim();
       const absolute = /^(?:\/|[a-z]:[\\/])/i.test(relative);
+      // An edit that only adds lines may be about to create the file it names.
+      const mayBeNew = state()?.requests.some((waiting) =>
+        waiting.diffs?.some((diff) => diff.path === path && !diff.removed),
+      );
+      if (mayBeNew && (await isMissing(path))) {
+        if (!disposed && request === fileOpenRequest)
+          setActionError(
+            `${relative} does not exist yet. The edit waiting for approval would create it.`,
+          );
+        return;
+      }
+      if (disposed || request !== fileOpenRequest) return;
       const docFile = asDocument(relative) && resolveLinkedFile(path, props.task.worktreePath);
       // Opening as a document only reads a copy, so a file outside the worktree may open too.
       if (docFile) {
@@ -536,17 +560,27 @@ export function AgentChatView(props: {
       void rememberFromPrompt(props.task.id, text);
     },
     onStop: () => invoke(IPC.AgentChat, { action: 'interrupt', agentId: props.agentId }),
-    onRespond: (request, reply) =>
-      invoke(IPC.AgentChat, {
+    onRespond: (request, reply) => {
+      setActionError('');
+      return invoke(IPC.AgentChat, {
         action: 'respond',
         agentId: props.agentId,
         requestId: request.id,
         ...reply,
-      }),
+      });
+    },
     onActions: (next) => {
       actions = next;
     },
   };
+  // The composer mounts with the chat's first state and is disabled while connecting; a
+  // chat that was just opened is asked for focus before that.
+  const focusComposer = createFocusWhenReady(
+    () => !!state() && !composerDisabled(),
+    () => {
+      if (!actions?.focusRequest()) actions?.focus();
+    },
+  );
   onMount(() => {
     props.onReady?.(() => focusUnlessBusy());
     const focusKey = `${props.task.id}:prompt`;
@@ -554,7 +588,7 @@ export function AgentChatView(props: {
     // Chat mode hides the prompt row, so reaching it lands on this pane, where a pending
     // request answers first unless the composer holds unsent text.
     const focus = () => {
-      if (!actions?.focusRequest()) actions?.focus();
+      if (!actions?.focusRequest()) focusComposer();
     };
     const send = () => actions?.send();
     registerFocusFn(focusKey, focus);
@@ -703,11 +737,7 @@ export function AgentChatView(props: {
               draft={props.task.promptDraft ?? ''}
               savedQueue={savedQueue()}
               onComposerBusy={savedQueue() ? reportComposerBusy : undefined}
-              disabled={
-                connecting() === 'starting' ||
-                (connecting() === 'sending-initial' && current().status !== 'working') ||
-                isLandedTaskState(props.task.landingState)
-              }
+              disabled={composerDisabled()}
               // Only a focused panel with something to answer may take the keyboard;
               // every tiled task keeps its chat mounted.
               active={current().requests.length > 0 && props.active}

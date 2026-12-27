@@ -1,6 +1,6 @@
 import { CONSULT_LIMITS } from '../shared/consult.js';
 import type { ChildProcess } from 'child_process';
-import { spawnTask } from '../task-cpu/controller.js';
+import { spawnTask } from '../task-resources/controller.js';
 import { trackOwnedProcess, type ProcessOwner } from './process-owners.js';
 import type { BrowserWindow } from 'electron';
 import { validateCommand, ENV_BLOCK_LIST } from './pty.js';
@@ -10,6 +10,12 @@ import { utf8Text } from './utf8-text.js';
 import { claudeAccountEnv } from './claude-account-choice.js';
 import { projectAgentEnv } from './project-env.js';
 import { neutralFolder, neutralFolderEnv, sandboxedWorktreeOf } from './sandboxed-worktrees.js';
+import {
+  CODEX_NEVER_ASK,
+  codexExecEffort,
+  codexExecHasFlags,
+  codexWithoutMcpServers,
+} from './codex-cli-flags.js';
 import { defaultCodexEffort, defaultCodexModel, listCodexModels } from './codex-models.js';
 import {
   ASK_CODE_CLAUDE_EFFORT,
@@ -38,6 +44,7 @@ import {
   assertCanStart,
   assertPromptWithinLimit,
 } from './request-registry.js';
+import { errMessage } from '../log.js';
 
 interface AskCodeRequest {
   requestId: string;
@@ -61,13 +68,16 @@ interface AskCodeRequest {
 const taskOwner = (args: AskCodeRequest): ProcessOwner | undefined =>
   args.taskId ? { kind: 'task', taskId: args.taskId } : undefined;
 
-const activeRequests = new RequestRegistry<ChildProcess>({
+/** What a request's slot holds on to: its CLI, or a Codex run from before its CLI starts. */
+type StoppableRun = Pick<ChildProcess, 'kill'>;
+
+const activeRequests = new RequestRegistry<StoppableRun>({
   maxConcurrent: ASK_CODE_MAX_CONCURRENT,
   timeoutMs: ASK_CODE_TIMEOUT_MS,
 });
 
 /** Agent consults get their own slots, so running ones never starve tours and reviews. */
-const consultRequests = new RequestRegistry<ChildProcess>({
+const consultRequests = new RequestRegistry<StoppableRun>({
   maxConcurrent: CONSULT_LIMITS.runningTotal,
   timeoutMs: CONSULT_TIMEOUT_MS,
 });
@@ -178,10 +188,82 @@ export function askAboutCode(win: BrowserWindow, args: AskCodeRequest): void {
   askAboutCodeClaude(args, sendToChannel, activeRequests);
 }
 
+/** Finds the answer in what a CLI prints to stdout. */
+interface AnswerReader {
+  /** The parts of the answer in the next piece of output. */
+  push(text: string): string[];
+  /** What is left of the answer once the CLI has exited. */
+  flush(): string[];
+  /** The last error the CLI reported there, if it does so. */
+  readonly error?: string;
+}
+
+/** Claude's `--output-format text`. */
+const PLAIN_TEXT: AnswerReader = { push: (text) => [text], flush: () => [] };
+
+const STDERR_TAIL_CHARS = 4_000;
+
+/**
+ * Passes a CLI's answer on as it comes, and reports the end of the run once. Whatever else
+ * the CLI says is held back until then and sent only if the run failed: both CLIs print
+ * notices, and errors they recover from, in runs that answer.
+ */
+function followCli(
+  proc: ChildProcess,
+  session: AskCodeSession<StoppableRun>,
+  send: (msg: unknown) => void,
+  output: AnswerReader,
+  /** Goes over stdin when given, as a large diff exceeds the OS limit for an argument. */
+  prompt?: string,
+): void {
+  let answered = false;
+  let stderr = '';
+  let unsent = '';
+  const answer = (texts: string[]): void => {
+    for (const text of texts) {
+      answered ||= text.trim() !== '';
+      send({ type: 'chunk', text });
+    }
+  };
+  const end = (exitCode: number | null, reason: string): void => {
+    session.cleanup();
+    if (!session.complete()) return;
+    if (reason && (exitCode !== 0 || !answered)) send({ type: 'error', text: reason });
+    send({ type: 'done', exitCode });
+  };
+
+  proc.stdout?.on(
+    'data',
+    utf8Text((text) => {
+      answer(output.push(text));
+      session.lastError = output.error;
+    }),
+  );
+  proc.stderr?.on(
+    'data',
+    utf8Text((text) => {
+      stderr = (stderr + text).slice(-STDERR_TAIL_CHARS);
+    }),
+  );
+  proc.on('close', (code) => {
+    answer(output.flush());
+    end(code, output.error || stderr.trim() || unsent);
+  });
+  proc.on('error', (err) => end(1, err.message));
+
+  if (prompt === undefined) return;
+  // A CLI that gives up early closes the pipe. What it says about that is the better reason.
+  proc.stdin?.on('error', (err: Error) => {
+    unsent = `Could not send the prompt: ${err.message}`;
+    proc.kill('SIGTERM');
+  });
+  proc.stdin?.end(prompt);
+}
+
 function askAboutCodeClaude(
   args: AskCodeRequest,
   send: (msg: unknown) => void,
-  registry: RequestRegistry<ChildProcess>,
+  registry: RequestRegistry<StoppableRun>,
 ): void {
   const { requestId, prompt, cwd, envFile } = args;
   const isStructured = isStructuredPurpose(args.purpose);
@@ -246,6 +328,7 @@ function askAboutCodeClaude(
         cwd: away ? neutralFolder() : cwd,
         env: away ? { ...login.env, ...neutralFolderEnv() } : login.env,
         stdio: [isStructured ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        taskGroup: args.taskId,
         windowsHide: consult,
       },
     ),
@@ -261,45 +344,8 @@ function askAboutCodeClaude(
     askCodeTimeoutMs(args.purpose),
   );
 
-  proc.stdout?.on(
-    'data',
-    utf8Text((text) => send({ type: 'chunk', text })),
-  );
-
-  proc.stderr?.on(
-    'data',
-    utf8Text((text) => send({ type: 'error', text })),
-  );
-
-  proc.on('close', (code) => {
-    session.cleanup();
-    if (session.complete()) {
-      send({ type: 'done', exitCode: code });
-    }
-  });
-
-  proc.on('error', (err) => {
-    session.cleanup();
-    if (session.complete()) {
-      send({ type: 'error', text: err.message });
-      send({ type: 'done', exitCode: 1 });
-    }
-  });
-
-  if (isStructured) {
-    // Large diffs exceed OS argument-size limits; Claude supports piped input.
-    proc.stdin?.on('error', (err: Error) => {
-      if (!session.complete()) return;
-      session.cleanup();
-      send({ type: 'error', text: `Could not send model prompt: ${err.message}` });
-      send({ type: 'done', exitCode: 1 });
-      proc.kill('SIGTERM');
-    });
-    proc.stdin?.end(prompt);
-  }
+  followCli(proc, session, send, PLAIN_TEXT, isStructured ? prompt : undefined);
 }
-
-type ChannelMessage = { type: 'chunk' | 'error'; text: string };
 
 /**
  * `codex exec --json` speaks JSONL: one event per line, and only the agent's
@@ -307,9 +353,11 @@ type ChannelMessage = { type: 'chunk' | 'error'; text: string };
  * are progress chatter and are dropped. Kept local on purpose — the documents
  * parser next door reports tool activity this caller has no use for.
  */
-class CodexJsonl {
+class CodexJsonl implements AnswerReader {
   private partial = '';
   private lastMessage = '';
+  /** Codex also reports errors it recovers from, such as a lost connection. */
+  error?: string;
 
   /**
    * `finalOnly` holds agent messages back and answers with the last one on close: over a
@@ -318,54 +366,46 @@ class CodexJsonl {
    */
   constructor(private readonly finalOnly = false) {}
 
-  push(chunk: string): ChannelMessage[] {
+  push(chunk: string): string[] {
     const lines = (this.partial + chunk).split('\n');
     this.partial = lines.pop() ?? '';
-    return lines.flatMap((line) => this.hold(this.event(line)));
+    return lines.flatMap((line) => this.message(line));
   }
 
   /** The last line of output has no trailing newline, so it is parsed on close. */
-  flush(): ChannelMessage[] {
-    const rest = this.partial;
-    this.partial = '';
-    const messages = this.hold(this.event(rest));
-    if (!this.lastMessage) return messages;
-    const last: ChannelMessage = { type: 'chunk', text: this.lastMessage };
-    this.lastMessage = '';
-    return [...messages, last];
+  flush(): string[] {
+    const texts = this.message(this.partial);
+    return this.lastMessage ? [this.lastMessage] : texts;
   }
 
-  private hold(messages: ChannelMessage[]): ChannelMessage[] {
-    if (!this.finalOnly) return messages;
-    return messages.filter((message) => {
-      if (message.type !== 'chunk') return true;
-      this.lastMessage = message.text;
-      return false;
-    });
-  }
-
-  private event(line: string): ChannelMessage[] {
-    if (!line.trim()) return [];
-    let parsed: unknown;
+  private message(line: string): string[] {
+    let event: Record<string, unknown>;
     try {
-      parsed = JSON.parse(line);
+      event = asRecord(JSON.parse(line));
     } catch {
       return [];
     }
-    if (typeof parsed !== 'object' || parsed === null) return [];
-    const event = parsed as Record<string, unknown>;
-    if (event.type === 'error') return [{ type: 'error', text: asText(event.message) }];
+    if (event.type === 'error') this.error = errorText(event);
+    if (event.type === 'turn.failed') this.error = errorText(asRecord(event.error));
     if (event.type !== 'item.completed') return [];
-    const item = (event.item ?? {}) as Record<string, unknown>;
-    if (item.type === 'error') return [{ type: 'error', text: asText(item.message) }];
-    if (item.type !== 'agent_message') return [];
-    const text = typeof item.text === 'string' ? item.text : '';
-    return text ? [{ type: 'chunk', text }] : [];
+    // An item of type `error` is a notice, e.g. about a model Codex does not know.
+    const item = asRecord(event.item);
+    if (item.type !== 'agent_message' || typeof item.text !== 'string' || !item.text) return [];
+    if (!this.finalOnly) return [item.text];
+    this.lastMessage = item.text;
+    return [];
   }
 }
 
-function asText(value: unknown): string {
-  return typeof value === 'string' && value ? value : 'The Codex CLI reported an error.';
+/** For reading an event field by field; what is not an object has none. */
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** On one line: some API errors are JSON over several, and a consult shows only the last. */
+function errorText({ message }: Record<string, unknown>): string {
+  const text = typeof message === 'string' ? message.trim().replace(/\s+/g, ' ') : '';
+  return text || 'The Codex CLI reported an error.';
 }
 
 /**
@@ -374,9 +414,10 @@ function asText(value: unknown): string {
  * diff clear of the OS argument-size limit.
  *
  * An answer must come from the context the app supplied (a review may also
- * read the worktree), as the Claude CLI's tool flags ensure, so the configured
- * MCP servers and web search are switched off. shortcut: Codex has no flag for its own shell tool, so the
- * read-only sandbox is the ceiling here — drop the tool itself once the CLI
+ * read the worktree), as the Claude CLI's tool flags ensure, so web search and
+ * the user's MCP servers are switched off; the sandbox below would not hold
+ * those servers' tools. shortcut: Codex has no flag for its own shell tool, so
+ * the read-only sandbox is the ceiling here — drop the tool itself once the CLI
  * supports it.
  *
  * That sandbox lets the shell read any file on this computer, and Codex loads
@@ -387,7 +428,7 @@ function asText(value: unknown): string {
 function askAboutCodeCodex(
   args: AskCodeRequest,
   send: (msg: unknown) => void,
-  registry: RequestRegistry<ChildProcess>,
+  registry: RequestRegistry<StoppableRun>,
 ): void {
   validateCommand('codex');
   const away = sandboxedWorktreeOf(args.cwd) !== null;
@@ -396,6 +437,61 @@ function askAboutCodeCodex(
       "Codex can read any file on this computer, so it does not read a Docker task's files. Choose Claude Code for this.",
     );
   }
+  const cwd = away ? neutralFolder() : args.cwd;
+  const env = {
+    ...askCodeEnv(args.envFile, args.projectId, args.taskId),
+    ...(away ? neutralFolderEnv() : {}),
+  };
+  let proc: ChildProcess | undefined;
+  let stopped = false;
+  // The slot is held from here on, so a run stopped while Codex is asked for its flags
+  // and MCP servers never starts.
+  const session = AskCodeSession.start<StoppableRun>(
+    registry,
+    args.requestId,
+    {
+      kill: (signal) => {
+        stopped = true;
+        return proc?.kill(signal) ?? true;
+      },
+    },
+    send,
+    (request) => request.kill('SIGTERM'),
+    askCodeTimeoutMs(args.purpose),
+  );
+  Promise.all([codexExecHasFlags('codex', cwd), codexWithoutMcpServers('codex', cwd, env)])
+    .then(([hasFlags, noMcpServers]) => {
+      const launch = { cwd, env, hasFlags, noMcpServers };
+      if (!stopped) proc = startCodexExec(args, launch, session, send);
+      else if (session.complete()) send({ type: 'done', exitCode: null });
+    })
+    .catch((err: unknown) => {
+      session.cleanup();
+      if (!session.complete()) return;
+      send({ type: 'error', text: errMessage(err) });
+      send({ type: 'done', exitCode: 1 });
+    });
+}
+
+/**
+ * Web search off, for a Codex without a flag for it. Each version heeds one of these keys
+ * and ignores the other: `tools.web_search` in 0.80, and `web_search` from 0.100 on.
+ */
+const CODEX_NO_WEB_SEARCH_CONFIG = ['-c', 'tools.web_search=false', '-c', 'web_search="disabled"'];
+
+/** Starts the CLI for a run that already holds its slot, and passes its answer on. */
+function startCodexExec(
+  args: AskCodeRequest,
+  launch: {
+    cwd: string;
+    env: Record<string, string>;
+    hasFlags: boolean;
+    /** What `codexWithoutMcpServers` returned for this folder and environment. */
+    noMcpServers: string[];
+  },
+  session: AskCodeSession<StoppableRun>,
+  send: (msg: unknown) => void,
+): ChildProcess {
   const consult = args.purpose === 'consult';
   // Named even when the reader picked none, so the model shown is the one that runs.
   // A consult runs the model the user's own Codex sessions use, unless one is named.
@@ -413,72 +509,27 @@ function askAboutCodeCodex(
         '--sandbox',
         'read-only',
         '--skip-git-repo-check',
-        '-c',
-        'mcp_servers={}',
-        '-c',
-        'tools.web_search=false',
+        ...CODEX_NEVER_ASK,
+        ...(launch.hasFlags ? ['--web-search', 'disabled'] : CODEX_NO_WEB_SEARCH_CONFIG),
+        ...launch.noMcpServers,
         ...(model ? ['-m', model] : []),
-        // Codex has no effort flag; the config override takes a TOML value.
-        ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+        ...(effort ? codexExecEffort(effort, launch.hasFlags) : []),
         '-',
       ],
       {
-        cwd: away ? neutralFolder() : args.cwd,
-        env: {
-          ...askCodeEnv(args.envFile, args.projectId, args.taskId),
-          ...(away ? neutralFolderEnv() : {}),
-        },
+        cwd: launch.cwd,
+        env: launch.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: consult,
+        taskGroup: args.taskId,
       },
     ),
     taskOwner(args),
   );
 
-  const session = AskCodeSession.start(
-    registry,
-    args.requestId,
-    proc,
-    send,
-    (request) => request.kill('SIGTERM'),
-    askCodeTimeoutMs(args.purpose),
-  );
-  const parser = new CodexJsonl(consult);
-
-  proc.stdout?.on(
-    'data',
-    utf8Text((text) => {
-      for (const message of parser.push(text)) send(message);
-    }),
-  );
-
-  proc.stderr?.on(
-    'data',
-    utf8Text((text) => send({ type: 'error', text })),
-  );
-
-  proc.on('close', (code) => {
-    for (const message of parser.flush()) send(message);
-    session.cleanup();
-    if (session.complete()) send({ type: 'done', exitCode: code });
-  });
-
-  proc.on('error', (err) => {
-    session.cleanup();
-    if (session.complete()) {
-      send({ type: 'error', text: err.message });
-      send({ type: 'done', exitCode: 1 });
-    }
-  });
-
-  proc.stdin?.on('error', (err: Error) => {
-    if (!session.complete()) return;
-    session.cleanup();
-    send({ type: 'error', text: `Could not send the prompt to Codex: ${err.message}` });
-    send({ type: 'done', exitCode: 1 });
-    proc.kill('SIGTERM');
-  });
-  proc.stdin?.end(`${askCodeSystemPrompt(args.purpose)}\n\n${args.prompt}`);
+  const prompt = `${askCodeSystemPrompt(args.purpose)}\n\n${args.prompt}`;
+  followCli(proc, session, send, new CodexJsonl(consult), prompt);
+  return proc;
 }
 
 export function cancelAskAboutCode(requestId: string): void {

@@ -1,11 +1,13 @@
-import { Show, createSignal, onCleanup } from 'solid-js';
+import { Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { withoutViewTransition } from '../lib/viewTransition';
+import { openThread } from '../store/agent-threads';
 import { store } from '../store/core';
 import { closeBoardSidePanel } from '../store/project-pages';
-import { threadBeside, threadReplacesPage } from '../store/project-thread-view';
+import { projectThreadId, threadBeside, threadReplacesPage } from '../store/project-thread-view';
 import { closeProjectThread } from '../store/project-thread';
 import { setLibraryView } from '../store/library-page';
 import { deletePanelUserSize, getPanelUserSize, setPanelUserSize } from '../store/ui';
+import { createWaitingThreads } from '../store/waiting-threads';
 import { focusBoardCard } from './task-board-keys';
 import { ArrowLeftIcon, ChevronRightSmallIcon } from './icons';
 
@@ -91,8 +93,22 @@ function clampWidth(panel: HTMLElement, width: number): number {
 export function BoardSidePanelHandle() {
   const [dragging, setDragging] = createSignal(false);
   const [range, setRange] = createSignal<{ now: number; max: number }>();
+  let handle: HTMLDivElement | undefined;
   let stopDrag: (() => void) | undefined;
   onCleanup(() => stopDrag?.());
+
+  // Assistive tech reads the width at any time, not only while the handle has the focus.
+  onMount(() => {
+    const panel = handle?.parentElement;
+    if (!panel) return;
+    measure(panel);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => measure(panel));
+    observer.observe(panel);
+    // The room it shares with the board sets how wide it can get.
+    if (panel.parentElement) observer.observe(panel.parentElement);
+    onCleanup(() => observer.disconnect());
+  });
 
   function startDrag(e: MouseEvent) {
     const panel = (e.currentTarget as HTMLElement).parentElement;
@@ -123,8 +139,6 @@ export function BoardSidePanelHandle() {
     window.addEventListener('blur', stop);
   }
 
-  // Measured on focus and after each resize rather than tracked live: only a
-  // screen reader on the focused handle reads these values.
   function measure(panel: HTMLElement) {
     const now = Math.round(panel.getBoundingClientRect().width);
     setRange({ now, max: clampWidth(panel, Infinity) });
@@ -142,6 +156,7 @@ export function BoardSidePanelHandle() {
 
   return (
     <div
+      ref={handle}
       class="resize-handle resize-handle-h board-side-panel-handle"
       classList={{ dragging: dragging() }}
       role="separator"
@@ -153,9 +168,6 @@ export function BoardSidePanelHandle() {
       tabIndex={0}
       title="Drag to resize, double-click to reset"
       onMouseDown={startDrag}
-      onFocus={(e) => {
-        if (e.currentTarget.parentElement) measure(e.currentTarget.parentElement);
-      }}
       onKeyDown={nudge}
       onDblClick={(e) => {
         deletePanelUserSize([widthKey()]);
@@ -166,23 +178,38 @@ export function BoardSidePanelHandle() {
 }
 
 /**
- * Above a task open in the project page's place: back to the Threads list it
- * came from. Routine, so plain text that firms up on hover.
+ * Above a task open in the project page's place: back to the Open tasks it
+ * came from, and on to the next thread that asks something. Routine, so plain
+ * text that firms up on hover.
  */
 export function ProjectThreadBack() {
+  const { questionsAfter } = createWaitingThreads(() => store.libraryProjectId);
+  const questions = createMemo(() => questionsAfter(projectThreadId()));
   return (
     <div class="project-thread-back">
       <button
         type="button"
-        title="Back to Threads"
+        title="Back to Open tasks"
         onClick={() => {
           // Opened from a link in the chat, the page may show another tab underneath.
           setLibraryView('threads');
           closeProjectThread();
         }}
       >
-        <ArrowLeftIcon /> Threads
+        <ArrowLeftIcon /> Open tasks
       </button>
+      <Show when={questions()[0]}>
+        {(next) => (
+          <button
+            type="button"
+            class="project-thread-next"
+            title={`Open ${store.tasks[next()]?.name ?? 'the next task'}, which waits for your answer`}
+            onClick={() => openThread(next())}
+          >
+            Next question · {questions().length} left
+          </button>
+        )}
+      </Show>
     </div>
   );
 }

@@ -8,19 +8,24 @@ import {
   isTaskSuggestionStarting,
   pendingTaskSuggestions,
   pickSuggestionModel,
+  setStartWhenDone,
   startTaskSuggestion,
   suggestionModel,
 } from '../store/task-suggestions';
 import {
   dismissTaskProposal,
   startAllTaskProposals,
+  startsWithTheOthers,
   startTaskProposal,
   taskProposals,
 } from '../store/task-proposals';
+import { isTaskDone } from '../store/task-done';
 import { newTaskAgentDef } from '../store/project-chat-models';
 import { openThread } from '../store/agent-threads';
-import { NOTIFICATION_ERROR_MS, showNotification } from '../store/notification';
+import { showNotification } from '../store/notification';
 import { store } from '../store/core';
+import { uncover } from '../store/uncover';
+import { toggleVisualizations } from '../store/visualizations';
 import { errMessage } from '../lib/log';
 import { modelProvider } from '../lib/agent-args';
 import type { ModelChoice } from '../../electron/shared/ask-code-models';
@@ -52,7 +57,8 @@ function createExpanded() {
   };
 }
 
-async function start(title: string, starting: Promise<string>) {
+/** Says how the start of a task ended. */
+export async function announceStart(title: string, starting: Promise<string>): Promise<void> {
   try {
     const taskId = await starting;
     // A notice, not a line here: removing a line later would resize the terminal.
@@ -61,14 +67,16 @@ async function start(title: string, starting: Promise<string>) {
       action: {
         label: 'Open',
         run: () => {
-          if (taskId in store.tasks) openThread(taskId);
+          // The notice lies over these, the task would show behind them.
+          toggleVisualizations(false);
+          openThread(taskId);
+          uncover('the task');
         },
+        available: () => taskId in store.tasks,
       },
     });
   } catch (error) {
-    showNotification(`Could not start “${title}”: ${errMessage(error)}`, {
-      durationMs: NOTIFICATION_ERROR_MS,
-    });
+    showNotification(`Could not start “${title}”: ${errMessage(error)}`, { tone: 'error' });
   }
 }
 
@@ -82,6 +90,8 @@ function SuggestionCard(props: {
   suggestion: TaskSuggestion;
   label: string;
   startTitle: string;
+  /** Lets it start by itself once its task is done; absent where that never comes. */
+  whenDone?: { on: boolean; done: boolean; onToggle: () => void };
   open: boolean;
   /** The agent the task starts with; its model and reasoning level can be picked. */
   agent: AgentDef | undefined;
@@ -115,6 +125,24 @@ function SuggestionCard(props: {
         >
           {isTaskSuggestionStarting(props.suggestion.id) ? 'Starting…' : 'Start task'}
         </button>
+        <Show when={props.whenDone}>
+          {(whenDone) => (
+            <button
+              type="button"
+              aria-pressed={whenDone().on}
+              // Kept in place once it is too late, so the buttons after it do not move.
+              disabled={busy() || whenDone().done}
+              title={
+                whenDone().done
+                  ? 'This task is merged already: start the new one now'
+                  : 'Starts the new task by itself once this one is merged or closed'
+              }
+              onClick={() => whenDone().onToggle()}
+            >
+              Start when done
+            </button>
+          )}
+        </Show>
         <button
           type="button"
           disabled={busy()}
@@ -133,14 +161,13 @@ function SuggestionCard(props: {
         </button>
         <Show when={modelChoice()}>
           {(choice) => (
+            // Before Show prompt, whose auto margin pins it right: a longer label moves nothing.
             <NewTaskModelPicker
               agent={choice().agent}
               provider={choice().provider}
               model={props.model.model}
               effort={props.model.effort}
               disabled={busy()}
-              // Before Show prompt, whose auto margin pins it right: a longer label moves nothing.
-              style={{ 'margin-left': '0', padding: '3px 10px' }}
               onChange={(model, effort) => props.onModel({ model, effort })}
             />
           )}
@@ -177,15 +204,34 @@ export function TaskSuggestionCards(props: { task: Task }) {
           {(suggestion) => (
             <SuggestionCard
               suggestion={suggestion}
-              label="Suggested task"
+              label={
+                suggestion.startWhenDone
+                  ? 'Suggested task · starts when this task is merged or closed'
+                  : 'Suggested task'
+              }
               startTitle={`Starts a new task with ${agentNameOf(props.task.id)} in the background`}
+              whenDone={
+                // A subtask is done once its parent takes its work, often long before that
+                // reaches the main branch, where the new task starts.
+                props.task.coordinatedBy
+                  ? undefined
+                  : {
+                      on: !!suggestion.startWhenDone,
+                      done: isTaskDone(props.task),
+                      onToggle: () =>
+                        setStartWhenDone(props.task.id, suggestion.id, !suggestion.startWhenDone),
+                    }
+              }
               open={expanded.isOpen(suggestion.id)}
               agent={agentDefOf(props.task.id)}
               model={suggestionModel(suggestion, agentDefOf(props.task.id))}
               onModel={(choice) => pickSuggestionModel(props.task.id, suggestion.id, choice)}
               onToggle={() => expanded.toggle(suggestion.id)}
               onStart={() =>
-                void start(suggestion.title, startTaskSuggestion(props.task.id, suggestion.id))
+                void announceStart(
+                  suggestion.title,
+                  startTaskSuggestion(props.task.id, suggestion.id),
+                )
               }
               onEdit={() => edit(props.task.id, suggestion.id)}
               onDismiss={() => dismissTaskSuggestion(props.task.id, suggestion.id)}
@@ -208,7 +254,7 @@ async function startAll(creatorTaskId: string) {
       failed.length === 1
         ? `Could not start “${failed[0].title}”: ${failed[0].error}`
         : `Could not start ${failed.length} tasks, such as “${failed[0].title}”: ${failed[0].error}`,
-      { durationMs: NOTIFICATION_ERROR_MS },
+      { tone: 'error' },
     );
 }
 
@@ -223,24 +269,25 @@ function proposalLabel(proposal: TaskSuggestion): string {
 }
 
 /**
- * Tasks Project chat proposed, for its tray above the prompt box: nothing
- * starts until the user starts it here or tells Project chat to. Cards only;
- * the tray around them is the list.
+ * Tasks Project chat proposed, for its Open tasks list and the Board's Proposed lane:
+ * nothing starts until the user starts it here or tells Project chat to. Cards only;
+ * what is around them is the list.
  */
 export function TaskProposalCards(props: { creatorTaskId: string }) {
   const proposals = () => taskProposals(props.creatorTaskId);
   const expanded = createExpanded();
-  // Starting every card at once holds them all, so the button waits for the last.
-  const idle = () => proposals().filter((p) => !isTaskSuggestionInHand(p.id));
+  // One for another project takes its own click, so the button leaves it out.
+  const here = () => proposals().filter((p) => p.projectId === undefined);
   return (
     <>
-      <Show when={proposals().length > 1}>
+      <Show when={here().length > 1}>
         <div class="task-proposals-head">
-          <span>{proposals().length} proposed tasks</span>
+          <span>{here().length} proposed tasks</span>
           <button
             type="button"
-            disabled={idle().length === 0}
-            title={`Starts every proposed task with ${agentNameOf(props.creatorTaskId)} and the model picked on its card, one after another, in the background`}
+            // Starting every card at once holds them all, so the button waits for the last.
+            disabled={!here().some(startsWithTheOthers)}
+            title={`Starts every task proposed for this project with ${agentNameOf(props.creatorTaskId)} and the model picked on its card, one after another, in the background`}
             onClick={() => void startAll(props.creatorTaskId)}
           >
             Start all
@@ -259,7 +306,10 @@ export function TaskProposalCards(props: { creatorTaskId: string }) {
             onModel={(choice) => pickSuggestionModel(props.creatorTaskId, proposal.id, choice)}
             onToggle={() => expanded.toggle(proposal.id)}
             onStart={() =>
-              void start(proposal.title, startTaskProposal(props.creatorTaskId, proposal.id))
+              void announceStart(
+                proposal.title,
+                startTaskProposal(props.creatorTaskId, proposal.id),
+              )
             }
             onEdit={() => edit(props.creatorTaskId, proposal.id)}
             onDismiss={() => dismissTaskProposal(props.creatorTaskId, proposal.id)}

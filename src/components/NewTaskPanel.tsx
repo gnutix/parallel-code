@@ -855,7 +855,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
         setDockerBuildError(result.error || 'Build failed');
       }
     } catch (err) {
-      setDockerBuildError(String(err));
+      setDockerBuildError(errMessage(err));
     } finally {
       setDockerBuilding(false);
       if (cleanup) cleanup();
@@ -1257,7 +1257,7 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
         toggleNewTaskPanel(false);
       });
     } catch (err) {
-      setError(String(err));
+      setError(errMessage(err));
     } finally {
       if (!closing) setLoading(false);
     }
@@ -1600,27 +1600,10 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
             </Show>
           </div>
 
-          <Show when={choosesSpBlock()}>
-            <SpBlockField projectId={selectedProjectId()} value={spBlock()} onChange={setSpBlock} />
-          </Show>
-
           <AgentSelector
             agents={store.availableAgents}
             selectedAgent={selectedAgent()}
             onSelect={setSelectedAgent}
-            action={
-              <Show when={modelChoice()}>
-                {(choice) => (
-                  <NewTaskModelPicker
-                    agent={choice().agent}
-                    provider={choice().provider}
-                    model={taskModel().model}
-                    effort={taskModel().effort}
-                    onChange={(model, effort) => setTaskModel({ model, effort })}
-                  />
-                )}
-              </Show>
-            }
           />
           <Show when={offersClaudeAccount()}>
             <ProjectField
@@ -1655,6 +1638,42 @@ export function NewTaskPanel(props: NewTaskPanelProps) {
                 </Show>
               </InlineBanner>
             )}
+          </Show>
+
+          {/* Stays in place for agents without a model choice, so switching agents
+          moves nothing below it. Those get no nav stop: there is nothing to focus. */}
+          <div
+            data-nav-field={modelChoice() ? 'model' : undefined}
+            style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}
+          >
+            {/* Not a label: clicking one would open the menu. */}
+            <span style={sectionLabelStyle}>Model</span>
+            <Show
+              when={modelChoice()}
+              fallback={
+                <div class="project-select" style={{ color: theme.fgSubtle, cursor: 'default' }}>
+                  {/* Blank until the agents have loaded, but as tall as the text. */}
+                  <Show when={selectedAgent()} fallback={'\u00a0'}>
+                    {(agent) => `${agent().name} uses its own model setting`}
+                  </Show>
+                </div>
+              }
+            >
+              {(choice) => (
+                <NewTaskModelPicker
+                  field
+                  agent={choice().agent}
+                  provider={choice().provider}
+                  model={taskModel().model}
+                  effort={taskModel().effort}
+                  onChange={(model, effort) => setTaskModel({ model, effort })}
+                />
+              )}
+            </Show>
+          </div>
+
+          <Show when={choosesSpBlock()}>
+            <SpBlockField projectId={selectedProjectId()} value={spBlock()} onChange={setSpBlock} />
           </Show>
 
           <div

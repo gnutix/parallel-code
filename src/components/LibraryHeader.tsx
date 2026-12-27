@@ -1,28 +1,43 @@
-import { For, createMemo } from 'solid-js';
+import { For, Show, createMemo } from 'solid-js';
 import { abbreviateHomePath } from '../lib/path';
-import { libraryView, openLibrary, setLibraryView, type LibraryView } from '../store/library-page';
+import {
+  chatIsTab,
+  chatTabShown,
+  libraryView,
+  openLibrary,
+  setLibraryView,
+  showChatTab,
+  type LibraryView,
+} from '../store/library-page';
+import { openProjectChat, setProjectChatOpenOnPage } from '../store/project-chat';
+import { hasProjectChat, projectChatOpenOnPage } from '../store/project-page-chat';
 import { isPlannableProject } from '../store/projects';
 import type { Project } from '../store/types';
-import { ArrowLeftIcon } from './icons';
+import { createWaitingThreads, needYouLabel } from '../store/waiting-threads';
+import { shortcutHint } from '../store/keybindings';
+import { ArrowLeftIcon, SparkleIcon } from './icons';
 import { ProjectSwatch } from './ProjectSwatch';
 
+/** A view of the page or, in a narrow window, the Project chat that has no room beside it. */
+type HeaderTab = LibraryView | 'chat';
+
 /**
- * A project with Project chat opens on its threads, the tasks the chat beside
- * the page follows, and calls the overview Context. Memory comes last: its note
+ * A code project opens on its open tasks and calls the overview Context. Memory comes last: its note
  * arrives after the memory is read, and a note that appears there moves no other tab.
  */
-function projectViews(projectId: string): { view: LibraryView; label: string }[] {
-  const chat = isPlannableProject(projectId);
+function projectViews(projectId: string): { view: HeaderTab; label: string }[] {
+  const plannable = isPlannableProject(projectId);
   return [
-    ...(chat ? [{ view: 'threads' as const, label: 'Threads' }] : []),
-    { view: 'overview', label: chat ? 'Context' : 'Overview' },
+    ...(plannable && chatIsTab() ? [{ view: 'chat' as const, label: 'Project chat' }] : []),
+    ...(plannable ? [{ view: 'threads' as const, label: 'Open tasks' }] : []),
+    { view: 'overview', label: plannable ? 'Context' : 'Overview' },
     { view: 'tasks', label: 'History' },
     { view: 'schedules', label: 'Schedules' },
     { view: 'memory', label: 'Memory' },
   ];
 }
 
-/** The view shown: threads fall back to the overview for a project without Project chat. */
+/** The view shown: a document project lists no open tasks, so its page falls back to the overview. */
 export function shownLibraryView(projectId: string): LibraryView {
   const view = libraryView();
   return view === 'threads' && !isPlannableProject(projectId) ? 'overview' : view;
@@ -37,15 +52,23 @@ export function LibraryHeader(props: {
   project: Project;
   /** Says how many proposals wait, beside the Memory tab; plain text, no badge. */
   memoryNote?: string;
+  memoryUnreadable?: boolean;
 }) {
   const viewList = createMemo(() => projectViews(props.project.id));
-  const current = () => shownLibraryView(props.project.id);
+  const current = (): HeaderTab => (chatTabShown() ? 'chat' : shownLibraryView(props.project.id));
+  const show = (view: HeaderTab) => (view === 'chat' ? showChatTab() : setLibraryView(view));
+  // Beside the chat there is room for the list itself; as a tab it can be out of sight.
+  const { needYou } = createWaitingThreads(
+    () => (chatIsTab() ? props.project.id : null),
+    () => ({ proposed: 0, unreadable: props.memoryUnreadable === true }),
+  );
   // Missed runs wait here until the user runs or dismisses them.
   const missedNote = () => {
     const missed = props.project.schedules?.filter((s) => s.missedAt).length ?? 0;
     return missed ? `${missed} missed` : undefined;
   };
-  const note = (view: LibraryView) => {
+  const note = (view: HeaderTab) => {
+    if (view === 'threads') return needYou() ? needYouLabel(needYou()) : undefined;
     if (view === 'memory') return props.memoryNote;
     return view === 'schedules' ? missedNote() : undefined;
   };
@@ -63,7 +86,7 @@ export function LibraryHeader(props: {
     const target = next === undefined ? undefined : views[next];
     if (!target) return;
     event.preventDefault();
-    setLibraryView(target.view);
+    show(target.view);
     document.getElementById(`library-tab-${target.view}`)?.focus();
   };
   return (
@@ -85,6 +108,9 @@ export function LibraryHeader(props: {
         <small class="library-path" title={props.project.path}>
           {abbreviateHomePath(props.project.path)}
         </small>
+        <Show when={isPlannableProject(props.project.id)}>
+          <ProjectChatToggle projectId={props.project.id} />
+        </Show>
       </div>
       <div class="library-views" role="tablist" aria-label="Project views" onKeyDown={onKeyDown}>
         <For each={viewList()}>
@@ -94,9 +120,9 @@ export function LibraryHeader(props: {
               role="tab"
               id={`library-tab-${item.view}`}
               aria-selected={current() === item.view}
-              aria-controls="library-view"
+              aria-controls={item.view === 'chat' ? undefined : 'library-view'}
               tabIndex={current() === item.view ? 0 : -1}
-              onClick={() => setLibraryView(item.view)}
+              onClick={() => show(item.view)}
             >
               {item.label}
               {note(item.view) ? <small> · {note(item.view)}</small> : null}
@@ -105,5 +131,29 @@ export function LibraryHeader(props: {
         </For>
       </div>
     </header>
+  );
+}
+
+/** Project chat is optional: this starts it, and from then on shows or hides it. */
+function ProjectChatToggle(props: { projectId: string }) {
+  const open = () => projectChatOpenOnPage(props.projectId);
+  const started = () => hasProjectChat(props.projectId);
+  return (
+    <button
+      type="button"
+      class="library-chat-toggle"
+      aria-pressed={started() ? open() : undefined}
+      title={`${
+        started()
+          ? `${open() ? 'Hide' : 'Show'} Project chat`
+          : "Start this project's own agent: it plans with you, starts tasks and follows up on them"
+      }${shortcutHint('app.toggle-project-chat')}`}
+      onClick={() => {
+        if (open()) setProjectChatOpenOnPage(props.projectId, false);
+        else openProjectChat(props.projectId);
+      }}
+    >
+      <SparkleIcon /> {started() ? 'Project chat' : 'Start Project chat'}
+    </button>
   );
 }

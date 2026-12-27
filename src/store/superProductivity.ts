@@ -429,8 +429,10 @@ async function openSpUnplanned(
   const project = store.projects.find((p) => p.id === projectId);
   if (!project) return { ok: false, reason: 'error' };
   const tag = store.superProductivityUnplannedTag;
+  const projectGroupTitle = toSpGroupTitle(project.name);
   const res = await callSp<string>(IPC.SuperProductivityOpenUnplanned, {
     title: toSpTitle(toSpUnplannedTitle(tag?.title, project.name)),
+    ...(projectGroupTitle ? { projectGroupTitle } : {}),
     ...(spProjectId ? { projectId: spProjectId } : {}),
     ...(tag ? { tagId: tag.id } : {}),
     ...(project.superProductivityGroupTaskId
@@ -921,7 +923,7 @@ function completeSpTask(
     if (res.ok || res.reason === 'not_found' || res.reason === 'not_configured') return;
     // The task is gone here, so nothing will retry: say so.
     logWarn('super-productivity', 'Could not complete linked task', { reason: res.reason });
-    showNotification(`Could not mark “${name}” done in Super Productivity`);
+    showNotification(`Could not mark “${name}” done in Super Productivity`, { tone: 'error' });
   });
 }
 

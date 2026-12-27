@@ -7,6 +7,7 @@ import { IPC } from './channels.js';
 import { getAgentActivitySnapshot } from '../agent-hooks/observations.js';
 import {
   startAgentChat,
+  startedAgentChat,
   getAgentChat,
   stopAgentChat,
   releaseChat,
@@ -39,7 +40,6 @@ import { projectAgentEnv, setProjectAgentEnv } from './project-env.js';
 import { withAddDirMemory } from './add-dir-launch.js';
 import { setProjectWorktreeSettings } from './project-worktree.js';
 import { getResourceSnapshot } from './resources.js';
-import { taskCpuLimit } from '../task-cpu/controller.js';
 import { editorLineArgs, spawnDetached, validateEditorCommand } from './open-file.js';
 import { defaultAppTarget, editorTarget, opensAsProgram } from './open-file-guard.js';
 import { appendGitInfoExcludeBlock, isTrackedByGit } from './git-exclude.js';
@@ -107,7 +107,6 @@ import {
   optionalWorktreeScript,
   runWorktreeScript,
   validateWorktreeScript,
-  waitForWorktreeScripts,
 } from './worktree-scripts.js';
 import { scanChange } from './change-scan.js';
 import {
@@ -116,7 +115,7 @@ import {
   type MobileTaskRequest,
   type RemoteProject,
 } from '../remote/server.js';
-import { sanitizeRemotePr } from '../remote/task-context.js';
+import { sanitizeRemotePr, sanitizeRemoteThreads } from '../remote/task-context.js';
 import type {
   RemoteAgentChoice,
   RemoteAttentionState,
@@ -125,6 +124,7 @@ import type {
   RemoteCloseResult,
   RemoteCloudHandoff,
   RemoteMergeReadiness,
+  RemoteMergeResult,
   RemoteProjectChatMessage,
   RemoteProjectChatSendResult,
   RemoteTaskContext,
@@ -137,6 +137,7 @@ import { atomicWriteFileSync } from '../mcp/atomic.js';
 import { getUserDataDir } from '../user-data-dir.js';
 import {
   canConfigureCanvasMcp,
+  prepareCanvasMcp,
   prepareCanvasMcpArgs,
   removeCanvasConfig,
 } from '../mcp/canvas-config.js';
@@ -181,9 +182,6 @@ import {
   rebaseTask,
   resetBaseToUpstream,
   mergeBaseIntoTask,
-  worktreePathFor,
-  removeWorktreeLocked,
-  worktreeCleanupWarning,
   isGitRepo,
   getBranches,
   checkoutBranch,
@@ -191,6 +189,7 @@ import {
   getCommitChangedFiles,
   getCommitDiffs,
 } from './git.js';
+import { cancelGitOperations } from './git-operations.js';
 import { commitTimesUnsupported, setKeepCommitTimes } from './commit-times.js';
 import { getMergeImpact } from './git-merge-impact.js';
 import {
@@ -201,7 +200,9 @@ import {
   getUncommittedChangedFilesWithNested,
   getUncommittedFileDiffsWithNested,
 } from './nested-repos.js';
+import { findNestedWork } from './nested-work.js';
 import { getExtraFolderChanges } from './extra-folder-changes.js';
+import type { ShownWork } from './shared-types.js';
 import { createPrTask, createTask, deleteTask } from './tasks.js';
 import { taskStartPoint } from './git-start-point.js';
 import { settleWorktreeIntents } from './worktree-intents.js';
@@ -496,6 +497,23 @@ function validateCommitHash(hash: unknown, label: string): void {
   if (!/^[0-9a-f]{4,40}$/i.test(hash)) throw new Error(`${label} must be a valid hex commit hash`);
 }
 
+/** A complete commit id: an abbreviated one could name another commit later. */
+function fullCommitArg(args: IpcArgs, label: string): string {
+  const hash = args[label];
+  assertString(hash, label);
+  if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error(`Invalid ${label}`);
+  return hash;
+}
+
+/** What the user was told goes with a merged task's worktree. */
+function optionalShownWork({ shown }: IpcArgs): ShownWork | undefined {
+  if (shown === undefined) return undefined;
+  const { files, repositories }: Record<keyof ShownWork, unknown> = Object(shown);
+  assertStringArray(files, 'shown.files');
+  assertStringArray(repositories, 'shown.repositories');
+  return { files, repositories };
+}
+
 /** Anything the renderer did not name falls back to the Claude Code CLI. */
 function askCodeProvider(value: unknown): AskCodeProvider {
   if (value === 'minimax' || value === 'codex') return value;
@@ -603,6 +621,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       assertOptionalString(args.projectId, 'projectId');
       assertOptionalString(args.threadId, 'threadId');
       assertOptionalBoolean(args.skipPermissions, 'skipPermissions');
+      assertOptionalBoolean(args.autoReview, 'autoReview');
       assertOptionalBoolean(args.consultTools, 'consultTools');
       if (args.extraArgs !== undefined) assertStringArray(args.extraArgs, 'extraArgs');
       if (args.extraFolders !== undefined) {
@@ -639,6 +658,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
           effort: args.effort,
           extraArgs: args.extraArgs,
           extraFolders: args.extraFolders,
+          autoReview: args.autoReview,
           env: withAddDirMemory(
             buildPtySpawnEnv({}, args.envFile ? loadEnvFile(args.envFile) : {}, {
               ...projectAgentEnv(args.projectId),
@@ -693,7 +713,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
               server.unregisterCanvasAgent(canvasId);
             };
             const serverPath = hostMcpServerPath();
-            const launchArgs = prepareCanvasMcpArgs({
+            const { args: launchArgs, mcpServers } = prepareCanvasMcp({
               command,
               taskId,
               agentId: canvasId,
@@ -704,7 +724,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
               sessionCapabilities: capabilities,
               consultTools,
             });
-            return { args: launchArgs, dispose };
+            return { args: launchArgs, mcpServers, dispose };
           } catch (error) {
             dispose();
             console.warn('Canvas MCP unavailable; starting chat without canvas tools:', error);
@@ -724,6 +744,13 @@ export function registerAllHandlers(win: BrowserWindow): void {
       // Ending the session is how a new conversation starts: the next start has no
       // running chat to reuse, and the caller decides whether to resume a thread.
       stopAgentChat(args.agentId);
+      return;
+    }
+    if (args.action === 'setAutoReview') {
+      if (typeof args.autoReview !== 'boolean') throw new Error('autoReview must be a boolean');
+      // Without a running chat nothing has to change: the next one starts with the choice.
+      const chat = await startedAgentChat(args.agentId);
+      await chat?.setAutoReview?.(args.autoReview);
       return;
     }
     const chat = getAgentChat(args.agentId);
@@ -1230,6 +1257,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
     assertOptionalString(args.taskId, 'taskId');
     // Validated before anything is killed or removed.
     const teardownScript = optionalWorktreeScript(args.teardownScript, 'teardownScript');
+    const mergedHead =
+      args.mergedHead === undefined ? undefined : fullCommitArg(args, 'mergedHead');
+    const shown = optionalShownWork(args);
     // A verify run still going would keep writing into the worktree being deleted.
     if (args.taskId) {
       consults.closeTask(args.taskId);
@@ -1238,8 +1268,12 @@ export function registerAllHandlers(win: BrowserWindow): void {
       verificationRunner.cancelPrefix(cardRunKeyPrefix(args.taskId));
     }
     const authority = args.taskId ? delegation.getTask(args.taskId) : undefined;
-    if (authority?.delegationParent || authority?.coordinatorMode)
+    if (authority?.delegationParent || authority?.coordinatorMode) {
+      // It started children during the merge; only a close detaches them.
+      if (mergedHead) return { kept: ['It has sub-tasks. Close it to detach them.'] };
       return delegation.closeParent(authority.taskId, args.deleteBranch);
+    }
+    for (const agentId of args.agentIds) pendingSpawns.delete(agentId);
     const result = await deleteTask({
       taskId: args.taskId,
       agentIds: args.agentIds,
@@ -1249,8 +1283,11 @@ export function registerAllHandlers(win: BrowserWindow): void {
       worktreePath: optionalWorktreePath(args),
       teardownScript,
       teardownEnv: teardownScript ? projectAgentEnv(args.projectId) : undefined,
+      mergedHead,
+      shown,
     });
-    if (args.taskId) delegation.unregister(args.taskId);
+    // A task whose worktree is still there stays, to be closed again.
+    if (args.taskId && !result.kept && !result.removalWarning) delegation.unregister(args.taskId);
     return result;
   });
 
@@ -1269,7 +1306,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return getAllFileDiffsWithNested(worktreePath, optionalBaseBranch(args));
   });
   ipcMain.handle(IPC.GetUncommittedChangedFiles, (_e, args) => {
-    return getUncommittedChangedFilesWithNested(worktreePathArg(args));
+    return getUncommittedChangedFilesWithNested(worktreePathArg(args), args.forCommit === true);
   });
   ipcMain.handle(IPC.GetAllFileDiffsFromBranch, (_e, args) => {
     const projectRoot = projectRootArg(args);
@@ -1303,7 +1340,12 @@ export function registerAllHandlers(win: BrowserWindow): void {
   });
   ipcMain.handle(IPC.GetWorktreeStatus, (_e, args) => {
     const worktreePath = worktreePathArg(args);
-    return getWorktreeStatus(worktreePath, optionalBaseBranch(args), args.forTaskClose === true);
+    return getWorktreeStatus(
+      worktreePath,
+      optionalBaseBranch(args),
+      args.forTaskClose === true,
+      args.taskBranch ? validateBranchName(args.taskBranch, 'taskBranch') : undefined,
+    );
   });
   ipcMain.handle(IPC.CommitAll, (_e, args) => {
     const worktreePath = worktreePathArg(args);
@@ -1360,73 +1402,36 @@ export function registerAllHandlers(win: BrowserWindow): void {
     assertOptionalString(args.message, 'message');
     assertOptionalBoolean(args.cleanup, 'cleanup');
     assertOptionalBoolean(args.allowDirtyTarget, 'allowDirtyTarget');
-    const teardownScript = optionalWorktreeScript(args.teardownScript, 'teardownScript');
-    if (args.agentIds !== undefined) assertStringArray(args.agentIds, 'agentIds');
-    assertOptionalString(args.projectId, 'projectId');
-    assertOptionalString(args.taskId, 'taskId');
-    await delegation.assertDirectMergeAllowed(projectRoot, branchName, args.cleanup ?? false);
-    const baseBranch = optionalBaseBranch(args);
-    const worktreePath = optionalWorktreePath(args);
+    // Removing the worktree is a request of its own (DeleteTask), sent once the merge
+    // has landed; asked for here, it is refused up front where it could not follow.
     const cleanup = args.cleanup ?? false;
-    // With a teardown script the merge keeps the worktree, the script runs
-    // outside the repo lock, and the worktree is removed afterwards, so a
-    // failed merge never tears anything down.
-    const deferCleanup = cleanup && teardownScript !== undefined;
-    const target = worktreePath ?? worktreePathFor(projectRoot, branchName);
-    // Without a teardown, the merge removes the worktree itself: let a suspend
-    // or resume script still running there end first (teardown queues behind it).
-    if (cleanup && !deferCleanup) await waitForWorktreeScripts(target);
-    let result = await mergeTask(
+    await delegation.assertDirectMergeAllowed(projectRoot, branchName, cleanup);
+    const approved =
+      args.expectedHead === undefined ? undefined : { head: fullCommitArg(args, 'expectedHead') };
+    return mergeTask(
       projectRoot,
       branchName,
       args.squash,
       args.message ?? null,
-      cleanup && !deferCleanup,
-      baseBranch,
-      worktreePath,
+      cleanup,
+      optionalBaseBranch(args),
+      optionalWorktreePath(args),
       undefined,
       args.allowDirtyTarget ?? false,
+      { shown: optionalShownWork(args) },
+      {
+        approved,
+        // The merge already happened; failing to tell the parent must not report it as failed.
+        onLanded: (landed) =>
+          delegation
+            .recordDirectMerge(projectRoot, branchName, landed)
+            .catch((err: unknown) => logWarn('mcp', `Could not record merge: ${errMessage(err)}`)),
+      },
     );
-    if (deferCleanup && teardownScript) {
-      // The branch is merged and about to be deleted: stop the task's agents
-      // and shells first, so nothing commits work that `branch -D` would drop
-      // and teardown never races live processes.
-      for (const agentId of args.agentIds ?? []) {
-        try {
-          killAgent(agentId);
-        } catch {
-          /* already gone */
-        }
-      }
-      const teardown = await runWorktreeScript({
-        worktreePath: target,
-        projectRoot,
-        script: teardownScript,
-        taskId: args.taskId,
-        env: {
-          ...projectAgentEnv(args.projectId),
-          ...buildWorktreeScriptEnv({ projectRoot, worktreePath: target, branchName }),
-        },
-      });
-      // The merge has landed: a failed removal is a warning, like the script's.
-      const cleanupWarning = await removeWorktreeLocked(
-        projectRoot,
-        branchName,
-        true,
-        worktreePath,
-      ).then(
-        () => undefined,
-        (err: unknown) => worktreeCleanupWarning(target, branchName, err),
-      );
-      const teardownWarning = describeWorktreeScriptFailure('Teardown', teardown);
-      const warning = [result.warning, teardownWarning, cleanupWarning].filter(Boolean).join(' ');
-      if (warning) result = { ...result, warning };
-    }
-    // The merge already happened; failing to tell the parent must not report it as failed.
-    await delegation
-      .recordDirectMerge(projectRoot, branchName)
-      .catch((err: unknown) => logWarn('mcp', `Could not record merge: ${errMessage(err)}`));
-    return result;
+  });
+  // Also stops an update of the task's branch from its base. False when neither has begun.
+  ipcMain.handle(IPC.CancelMerge, (_e, args) => {
+    return cancelGitOperations(worktreePathArg(args));
   });
   ipcMain.handle(IPC.GetBranchLog, (_e, args) => {
     const worktreePath = worktreePathArg(args);
@@ -1457,6 +1462,9 @@ export function registerAllHandlers(win: BrowserWindow): void {
   });
   ipcMain.handle(IPC.GetNestedRepos, (_e, args) => {
     return findNestedRepos(worktreePathArg(args));
+  });
+  ipcMain.handle(IPC.GetNestedWork, (_e, args) => {
+    return findNestedWork(worktreePathArg(args));
   });
   ipcMain.handle(IPC.GetExtraFolderChanges, (_e, args) => {
     return getExtraFolderChanges(absolutePathArg(args, 'folder'));
@@ -1491,9 +1499,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
   ipcMain.handle(IPC.ResetBaseToUpstream, (_e, args) => {
     const projectRoot = projectRootArg(args);
     const baseBranch = validateBranchName(args.baseBranch, 'baseBranch');
-    assertString(args.expectedHead, 'expectedHead');
-    if (!/^[0-9a-f]{40,64}$/.test(args.expectedHead)) throw new Error('Invalid expectedHead');
-    return resetBaseToUpstream(projectRoot, baseBranch, args.expectedHead);
+    return resetBaseToUpstream(projectRoot, baseBranch, fullCommitArg(args, 'expectedHead'));
   });
   ipcMain.handle(IPC.GetMainBranch, (_e, args) => {
     return getMainBranch(projectRootArg(args));
@@ -2394,7 +2400,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
       squash: boolean;
       cleanup: boolean;
       setAside: boolean;
-    }) => callRenderer<{ ok: boolean }>(IPC.Remote_MergeTaskRequest, req).then(() => {}),
+    }) => callRenderer<RemoteMergeResult>(IPC.Remote_MergeTaskRequest, req),
     getTaskAttention: (taskId: string): RemoteAttentionState => taskAttention.get(taskId) ?? 'idle',
     getTaskContext: (taskId: string) => taskContext.get(taskId),
     getCollapsedTaskIds: (): string[] => {
@@ -2467,6 +2473,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
             pr?: unknown;
             waiting?: unknown;
             waitReason?: unknown;
+            threads?: unknown;
           }
         >;
       },
@@ -2508,6 +2515,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
                 ...(typeof context.waitReason === 'string' &&
                   context.waitReason && { waitReason: context.waitReason.slice(0, 200) }),
               }),
+            threads: sanitizeRemoteThreads(context.threads),
           });
         }
       }
@@ -2547,6 +2555,7 @@ export function registerAllHandlers(win: BrowserWindow): void {
     return {
       enabled: true,
       connectedClients: server.connectedClients(),
+      shownAgentIds: server.shownAgentIds(),
       pairedPhones: server.listPairedDevices(),
       url: server.url,
       wifiUrl: server.wifiUrl,
@@ -3042,8 +3051,6 @@ export function registerAllHandlers(win: BrowserWindow): void {
   ipcMain.handle(IPC.CancelClaudeAccountSwitch, () => cancelClaudeAccountSwitch());
   ipcMain.handle(IPC.GetResourceUsage, () => getResourceSnapshot());
   ipcMain.handle(IPC.CheckKeepCommitTimes, () => commitTimesUnsupported());
-  ipcMain.handle(IPC.GetTaskCpuLimit, () => taskCpuLimit.get());
-  ipcMain.handle(IPC.SetTaskCpuLimit, (_event, input: unknown) => taskCpuLimit.set(input));
 
   // --- Forward window events to renderer ---
   win.on('focus', () => {

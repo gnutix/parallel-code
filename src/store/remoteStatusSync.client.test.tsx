@@ -361,6 +361,11 @@ it('describes each project’s Project chat for the phone, apart from the board'
     agentName: 'Claude',
     waiting: 1,
     waitReason: expect.stringContaining('Project chat is not open on your computer.'),
+    threads: {
+      needYou: 0,
+      others: 'Nothing needs you',
+      groups: [{ name: 'Idle', threads: [{ taskId: 'task' }] }],
+    },
   });
   // Not on the board, so it has no lane.
   expect(contexts['kanban-agent-project'].lane).toBeUndefined();
@@ -480,7 +485,7 @@ it('lists a Project chat that flagged a decision as needing input, with its ques
     lastPrompt: '',
     gitIsolation: 'none',
   });
-  flagProjectChatDecision('kanban-agent-project', { question: 'Ship the API first?' });
+  flagProjectChatDecision('kanban-agent-project', { question: 'Ship the `API` first?' });
   stop = startRemoteStatusSync();
   const { statuses, contexts } = vi.mocked(fireAndForget).mock.lastCall?.[1] as {
     statuses: Record<string, string>;

@@ -24,13 +24,13 @@ the document.
 ### Using it
 
 1. Enable _Document workspaces_ under Settings → Experimental.
-2. Every document lives in the **Documents** section at the foot of the sidebar's task list,
-   shown whenever document workspaces are on: one row per document you kept, newest open
+2. Every document lives in the **Documents** group at the foot of the sidebar's project tree,
+   shown once there is one: one row per document you kept, newest open
    first, whatever folder it is in, with the document's status glyph, a hover title naming
-   the file's path and the task whose terminal it uses, and Remove (asks first); it scrolls
-   when long. Clicking a row opens the document. **Open…** in the section's heading picks a
-   Markdown or HTML file and opens it as a document. Documents never appear under
-   Projects, and **+** next to Projects adds code projects only.
+   the file's path and the task whose terminal it uses, and Remove (asks first); its heading
+   folds it. Clicking a row opens the document. **+** next to **Projects**, then **Open a
+   document…**, picks a Markdown or HTML file and opens it as a document. Documents never
+   appear among the projects themselves.
    A document opens as a **quick edit**, so nothing is committed beside the file: the
    workspace runs on a private
    copy in its own repository under the app's data folder (`quick-edits/`), and the copy and
@@ -49,7 +49,7 @@ the document.
    printed in a task's agent or shell terminal. Clicking a Markdown or HTML path in a task's
    terminal, chat or card opens it the same way, in place of the read-only Markdown dialog (which
    remains for when document workspaces are off). A document opened like this fills the
-   workspace in focus mode; closing it returns to the tiles or board view it covered. Cmd/Ctrl+click does the same, also for a
+   workspace in focus mode; closing it returns to the view it covered. Cmd/Ctrl+click does the same, also for a
    file the task changed, whose diff stays under **Open in changes** in the link's menu;
    generated `.tour.md` files keep the read-only dialog. An HTML page (`.html` or `.htm`) that runs scripts, such as
    a chart or report an agent built, opens as a document too, where reading shows the real
@@ -83,13 +83,13 @@ the document.
    document opened there recently (the open one, up to five recent ones and the project's
    starting document). They open from their folder, with its commits as History and its
    comments as they were, and a link opens the linked file in the same folder. Opening one
-   of those listed files from **Open…** or a task opens its row; any other file in the folder
+   of those listed files from **Open a document…** or a task opens its row; any other file in the folder
    opens as a quick edit, since the folder may be a code repository with task worktrees
    inside. Remove takes a row off the list; on the last row it removes the folder from the
    app and leaves the folder and its `.git` untouched. Opening one of its files after that
    starts a quick edit with a new history, without the folder's comments. Nothing creates
    such projects any more.
-3. The workspace opens full page, like a large dialog, and closing it returns to the tiles or board it covered. Opened beside the board or while a new-task draft is open, or after leaving focus mode with the header's focus button once it was used, it is a resizable panel alongside coding tasks, defaulting to 960px. The document gets the full panel until you open the side panel.
+3. The workspace opens full page, like a large dialog, and closing it returns to the view it covered. Opened beside the board or while a new-task draft is open, or after leaving focus mode with the header's focus button once it was used, it is a resizable panel alongside coding tasks, defaulting to 960px. The document gets the full panel until you open the side panel.
    The header's **Comments**, **Agent** and **History** toggles open the side panel on that view; pressing the open one closes it, and so does Esc inside the panel (focus returns to its toggle). The choice is remembered per project, and the panel starts closed. Comments and History show a muted count (open comments; runs waiting for a decision). **Agent** shows the terminal of the document's task, the task the document was opened from or one picked for it; the document has no agent of its own. A manually resized width is remembered.
    The single-row toolbar holds the filename. The header's **Tour** button starts and ends a
    tour; when the document can't have one it is greyed out, and clicking it says why (too
@@ -105,7 +105,7 @@ the document.
    One document workspace can be open at a time; opening another document
    replaces the one in that panel. Full page, the sidebar steps aside and a dimmed
    frame surrounds the document. **More** → **Full page**, a click on the frame or Esc
-   returns to the tiles or board it covered, and the button brings the full page back. A
+   returns to the view it covered, and the button brings the full page back. A
    document only read there closes instead of staying as a panel; one with an edit, comment,
    proposal, agent prompt or unsent draft stays open; Esc first puts away an open note,
    tour, review, selection or draft. Selecting a version in **History** shows its changes in place of the document; select it again, or press Esc, to return.
@@ -369,12 +369,15 @@ the document.
 - **Headless agents.** Each candidate runs the official CLI in print mode inside its own
   worktree under `.worktrees/parallel-doc/`: `claude -p --output-format stream-json`
   with tools limited to Read/Edit/Write/Glob/Grep, `codex exec --json --sandbox
-workspace-write` (the sandbox blocks writes outside the worktree). Process exit means the
+workspace-write` (the sandbox blocks writes outside the worktree, and approval requests are
+  off, so no reviewer set in the user's Codex config can allow one). Process exit means the
   proposal is ready. Cancelling kills the CLI's whole process group. OpenCode and Copilot
   expose an unrestricted shell in print mode and are not offered until they can be
   restricted. A model or reasoning level chosen in the composer goes to the CLI as
-  `claude --model … --effort …` or `codex --model … -c model_reasoning_effort=…`, is kept on the candidate in the run record, and lands in the
-  `Parallel-Model` and `Parallel-Effort` trailers of the proposal and integration commits.
+  `--model … --effort …` (Codex before 0.180.0 gets the level as `-c model_reasoning_effort=…`,
+  see [codex-config-flag.md](codex-config-flag.md)), is kept on the candidate in the run record,
+  and lands in the `Parallel-Model` and `Parallel-Effort` trailers of the proposal and
+  integration commits.
 - **The main session stays warm.** One agent owns the project's main session (choose it in
   the composer). Its worktree is persistent (`.worktrees/parallel-doc-main`) so the working
   directory, and with it the provider's prompt cache, never changes; each run resumes the
@@ -495,7 +498,9 @@ workspace-write` (the sandbox blocks writes outside the worktree). Process exit 
 ### How well does parallel work function without conflicts?
 
 Proposal runs isolate their edits in separate worktrees. Dispatch, candidate completion,
-manual block saves and acceptance serialize app-managed Git changes per project. The warm
+manual block saves, comments and acceptance change the project's checkout one at a time, and
+wait for a coding task that is merging into it. Dispatch and acceptance also wait for one that
+is merging or rebasing elsewhere in the repository. The warm
 main proposal session accepts one run at a time; alternates can run concurrently.
 
 The integration test starts three revisions from the same base. Two change different
@@ -506,7 +511,7 @@ survive a conflicting acceptance. This verifies the Git mechanics with local fak
 it does not measure the quality or semantic compatibility of real agents' prose.
 
 Interactive terminals are different: all agents in the document workspace edit the same
-checkout, and their filesystem writes do not acquire the app's project lock. Two agents
+checkout, and their filesystem writes do not acquire the app's repository lock. Two agents
 editing the same passage can overwrite each other, including while acceptance is underway.
 Use isolated proposals for concurrent revisions of the same document, or give interactive
 agents separate files and wait for their edits to finish before accepting proposals. A clean

@@ -448,7 +448,7 @@ export const TASK_SUGGESTION_TOOLS: ToolDef[] = [
     name: 'suggest_task',
     description:
       'Suggest a separate Parallel Code task for something you noticed that is outside the scope of your current work: dead code, stale docs, a missing test, a confirmed TODO, a bug or security issue spotted in passing. ' +
-      'Nothing starts: the user sees a "Suggested task" card on this task with your title and tldr, can read the full prompt, and starts it as a new task with its own worktree, edits it first, or dismisses it. The call only queues the card and returns; carry on with your current work. ' +
+      'Nothing starts: the user sees a "Suggested task" card on this task with your title and tldr, can read the full prompt, and starts it as a new task with its own worktree, now or once this task is done, edits it first, or dismisses it. The call only queues the card and returns; carry on with your current work. ' +
       'Do not use it for trivial fixes you can make inline, for anything the user asked you to do (use create_task when the user asks for separate tasks), for vague impressions or unverified hunches, or to split off parts of your own task. ' +
       'The new task starts from your prompt alone on the main branch, without your conversation or uncommitted changes, so the prompt must stand alone: what to change and why, the files involved by repository-relative path, and what done looks like. Never copy a secret into it; say where it is instead. ' +
       `title is a short imperative phrase starting with a verb (at most ${suggestionCaps.title} characters), for example "Fix stale README badge"; it also names the task. tldr is one or two plain sentences on what the task would do and why it is worth doing, without file paths or code (at most ${suggestionCaps.tldr} characters). ` +
@@ -470,7 +470,7 @@ export const TASK_SUGGESTION_TOOLS: ToolDef[] = [
     name: 'withdraw_task_suggestion',
     description:
       'Take back a task suggestion you queued with suggest_task that has gone stale: it was fixed in this task, turned out not to be a problem, or you queued a better-scoped replacement (queue the replacement first, then withdraw the old one). ' +
-      'Only a suggestion the user has not answered can be withdrawn. If they already started or dismissed it, the result says so and nothing changes; that answer is final, so do not retry, re-suggest it or do the work here unless the user asks.',
+      'Only a suggestion the user has not answered can be withdrawn. If they already started or dismissed it, or set it to start once this task is done, the result says so and nothing changes; that answer is final, so do not retry, re-suggest it or do the work here unless the user asks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -860,7 +860,8 @@ export const COORDINATOR_TOOLS: ToolDef[] = [
   },
   {
     name: 'merge_task',
-    description: "Merge a task's branch into the base branch.",
+    description:
+      "Merge a task's branch into the base branch. Tell the user what a `warning` in the result says.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -1102,12 +1103,12 @@ const PAGE_CREATE_TASK_TOOL: ToolDef = {
     required: ['name', 'prompt', 'relation', 'requestId'],
   },
 };
-/** Only Project chat's tasks can wait for the user as a proposal, or start from a plan card. */
+/** Only Project chat's tasks can wait, for the user as a proposal or in line, or start from a plan card. */
 const PROJECT_CHAT_CREATE_TASK_TOOL: ToolDef = {
   ...PAGE_CREATE_TASK_TOOL,
   description:
     PAGE_TASK_DESCRIPTION +
-    ' Check list_created_tasks first. Follow up on existing work with send_agent_prompt. The user reviews and merges. Pass card, the exact title of a card on KANBAN.md, to start the task from that card: it is linked to the card, and the board moves the card to In progress. What the user\'s latest message asks for starts at once, and the result reports its taskId. A task they did not ask for, such as one you add after a task report, a scheduled prompt or a project setup, may wait as a proposal card, as one in another project or past your limit of open tasks does. The result then has status awaiting_approval and says how it starts; do not create it again or do its work yourself. Pass propose: true to leave such a card when the user asks for ideas or wants to see tasks first. To start a waiting proposal the user agrees to, pass its exact name and a new requestId without prompt; add propose: true to only change its model or effort. Keep names to 80 characters. Set model or effort (reasoning level) only when the user asked for a smaller, faster or stronger model for this work, and leave them out otherwise; "default" is the agent\'s own. An unknown value fails with the valid ones; correct it under a new requestId.',
+    ' Check list_created_tasks first. Follow up on existing work with send_agent_prompt. The user reviews and merges. Pass card, the exact title of a card on KANBAN.md, to start the task from that card: it is linked to the card, and the board moves the card to In progress. What the user\'s latest message asks for starts at once, and the result reports its taskId. A task they did not ask for, such as one you add after a task report, a scheduled prompt or a project setup, may wait as a proposal card, as one in another project does: its status is awaiting_approval. Past your limit of open tasks, a task waits in line with status queued and starts by itself once another closes. The result says how it starts; do not create it again or do its work yourself. Pass propose: true to leave such a card when the user asks for ideas or wants to see tasks first. To start a waiting proposal the user agrees to, pass its exact name and a new requestId without prompt; add propose: true to only change its model or effort. Keep names to 80 characters. Set model or effort (reasoning level) only when the user asked for a smaller, faster or stronger model for this work, and leave them out otherwise; "default" is the agent\'s own. An unknown value fails with the valid ones; correct it under a new requestId.',
   inputSchema: {
     ...PAGE_CREATE_TASK_TOOL.inputSchema,
     properties: {
@@ -1126,7 +1127,7 @@ const PROJECT_CHAT_CREATE_TASK_TOOL: ToolDef = {
 const LIST_CREATED_TASKS_TOOL: ToolDef = {
   name: 'list_created_tasks',
   description:
-    "List the open tasks you follow, from the app's current state: those you created with create_task (createdBy project-chat) and those the user handed to you (createdBy user). While the project allows peer access between tasks, its other open top-level tasks come next, marked readOnly: they count as overlap and get_agent_output reads those with sessions, but send_agent_prompt is refused until the user hands them to you (right-click the task, then Hand to Project chat). If none is readOnly, there may be open tasks you cannot see. For each: name, Board lane, state (working, needs_user or idle), pull request link, whether a Finish request waits for the user, whether the user paused messages to it, and the agentId and sessionInstanceId that get_agent_output and send_agent_prompt need. Proposals the user has not started yet come last, with proposalId, name, state awaiting_approval and, for another project, project. Call it when you need status; it is cheap but not a wait.",
+    "List the open tasks you follow, from the app's current state: those you created with create_task (createdBy project-chat) and those the user handed to you (createdBy user). While the project allows peer access between tasks, its other open top-level tasks come next, marked readOnly: they count as overlap and get_agent_output reads those with sessions, but send_agent_prompt is refused until the user hands them to you (right-click the task, then Hand to Project chat). If none is readOnly, there may be open tasks you cannot see. For each: name, Board lane, state (working, needs_user or idle), pull request link, whether a Finish request waits for the user, whether the user paused messages to it, and the agentId and sessionInstanceId that get_agent_output and send_agent_prompt need. Tasks that have not started come last, with proposalId, name, state and, for another project, project: awaiting_approval is a proposal the user has not answered; queued waits in line for a free place, with startError if it could not start. Call it when you need status; it is cheap but not a wait.",
   inputSchema: { type: 'object', properties: {} },
 };
 
@@ -1151,9 +1152,9 @@ export function sessionInstructions(capabilities: SessionCapabilities): string {
         'Follow each child’s returned integrationPolicy. Review-policy children commit and call signal_done for user approval. Automatic-policy children commit, verify, and call land_self to merge and clean up through Parallel Code. Never directly merge or delete child worktrees. Use list_tasks and bounded wait_for_signal_done for progress; self-landed children leave the active list, so reconcile status and app completion summaries rather than expecting signal_done from them. Empty child lists end waiting. After timeout check status once and wait again while work remains; without a blocking wait leave at least 10 seconds between unchanged status checks. Idle and consumed completion events are not integration. Do not resend original assignments. If a wait lists stalled children, tell the user at once.'
       : capabilities.profile === 'page'
         ? capabilities.peers
-          ? 'You are Project chat. Answer quick questions here. Never change code in this session. Edit only KANBAN.md. Your tasks read code and diffs and handle reviews and /cf. Only the user merges or closes. ' +
-            "Before routing work, check list_created_tasks for overlap with open tasks and pending proposals. Read get_agent_output if unsure. Reuse a matching task via send_agent_prompt; if it is readOnly, ask the user to hand it to you. Once the user agrees, start a proposal by its name. Group related requests, split independent ones. For new work call create_task at once, with relation 'independent' and full context. " +
-            'Read memory_read for the current brief. Propose changed goals, standing rules and open decisions via memory_propose. Use consult, if listed, for large goals, overlap, repeated failure, architecture, merge order or when told to think hard. In 1–3 sentences name tasks proposed, started or updated and any decision needed. Skip tool logs.'
+          ? 'You are Project chat. Answer only what the board, memory, task output or a file or two can. Never change code here; edit only KANBAN.md. Hand real work to a task before starting it: reading many files, edits, tests, builds, reviews, /cf, debugging, long research. Only the user merges or closes. ' +
+            "Check list_created_tasks for overlap; read get_agent_output if unsure. Reuse a matching task via send_agent_prompt; if it is readOnly, ask the user to hand it to you. Once the user agrees, start a proposal by its name. Group related asks, split independent ones. Else create_task at once, relation 'independent', with full context: the ask, facts, not guesses, what done means. " +
+            'memory_read holds the brief; memory_propose changed goals, rules, open decisions. Use consult, if listed, for large goals, overlap, repeated failure, architecture, merge order or when told to think hard. In 1–3 sentences name tasks proposed, started or updated and decisions needed; skip tool logs.'
           : "Use create_task with relation 'independent' to create Parallel Code tasks, for example one per issue. Each starts from the main branch in its own worktree and inherits neither your conversation nor the checkout, so include the context it needs in its prompt. You cannot supervise, message or merge the tasks you create; the user reviews them."
         : capabilities.profile === 'child-review'
           ? 'Commit and verify your assigned work, then call signal_done. Your result requires user review before merging; do not call land_self. This is a child task and cannot create further Parallel Code tasks; direct creation requests to a top-level task.'

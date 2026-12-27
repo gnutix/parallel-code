@@ -9,12 +9,13 @@ import { sendChatAction, watchChat } from './ws';
 
 const control = vi.hoisted(() => ({
   canControl: true,
+  viewOnly: false,
   /** What the desktop reports as waiting for Project chat. */
-  wait: (_wait: Pick<RemoteAgent, 'waiting' | 'waitReason'>) => {},
+  wait: (_wait: Pick<RemoteAgent, 'waiting' | 'waitReason' | 'threads'>) => {},
 }));
 vi.mock('./ws', async () => {
   const { createSignal } = await import('solid-js');
-  const [wait, setWait] = createSignal<Pick<RemoteAgent, 'waiting' | 'waitReason'>>({});
+  const [wait, setWait] = createSignal<Pick<RemoteAgent, 'waiting' | 'waitReason' | 'threads'>>({});
   control.wait = setWait;
   return {
     agents: () => [
@@ -51,6 +52,7 @@ vi.mock('./ws', async () => {
     ],
     status: () => 'connected',
     canControl: () => control.canControl,
+    viewOnly: () => control.viewOnly,
     watchChat: vi.fn(() => vi.fn()),
     sendChatAction: vi.fn(async () => {}),
   };
@@ -76,6 +78,7 @@ const frame: AgentChatState = {
 };
 
 const needsPairing = vi.fn();
+const openTask = vi.fn();
 async function mount(agentId = 'a1', initial = frame, projectChat?: string) {
   dispose = render(
     () => (
@@ -85,6 +88,7 @@ async function mount(agentId = 'a1', initial = frame, projectChat?: string) {
         projectChat={projectChat}
         onBack={() => {}}
         onNeedsPairing={needsPairing}
+        onOpenTask={openTask}
       />
     ),
     container,
@@ -118,7 +122,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   control.canControl = true;
-  control.wait({ waiting: undefined, waitReason: undefined });
+  control.viewOnly = false;
+  control.wait({ waiting: undefined, waitReason: undefined, threads: undefined });
   container = document.createElement('div');
   document.body.append(container);
 });
@@ -173,9 +178,53 @@ it('keeps a late rejection in the queue and preserves the draft typed after retu
   expect(composer().value).toBe('Next draft');
 });
 
-it('keeps the composer disabled until the phone is paired', async () => {
+const waiting: AgentChatState = {
+  ...frame,
+  status: 'working',
+  requests: [
+    {
+      id: 1,
+      since: 1,
+      kind: 'approval',
+      text: 'Edit: src/dates.ts',
+      diffs: [{ path: 'src/dates.ts', diff: '-old line\n+new line', added: 1, removed: 1 }],
+    },
+  ],
+};
+/** The buttons in the request card, by name. */
+const answers = () =>
+  Array.from(container.querySelectorAll('.chat-request button'), (button) => button.textContent);
+
+it('shows a phone that may only watch what is asked, and leads it to pairing', async () => {
   control.canControl = false;
-  await mount();
+  control.viewOnly = true;
+  await mount('a1', waiting);
+  expect(container.querySelector('.chat-request')?.textContent).toContain('new line');
+  expect(answers()).toEqual(['Enable replies']);
+  container.querySelector<HTMLButtonElement>('.chat-request button')?.click();
+  expect(needsPairing).toHaveBeenCalledOnce();
+  expect(composer().disabled).toBe(true);
+  expect(composer().placeholder).toBe('Enable replies to message Claude Code');
+  const stop = container.querySelector<HTMLButtonElement>('[aria-label="Stop response"]');
+  expect(stop?.disabled).toBe(true);
+  expect(sendChatAction).not.toHaveBeenCalled();
+});
+
+it('invites only to what a phone can do in an empty chat', async () => {
+  const empty = () => container.querySelector('.chat-empty')?.textContent;
+  await mount('a1', { ...frame, items: [] });
+  expect(empty()).toContain('What would you like to work on?');
+  expect(empty()).not.toMatch(/@|drop|paste/);
+  dispose();
+  control.viewOnly = true;
+  await mount('a1', { ...frame, items: [] });
+  expect(empty()).toContain('No messages yet');
+});
+
+it('keeps the answers on a paired phone while it reconnects', async () => {
+  control.canControl = false;
+  await mount('a1', waiting);
+  expect(answers()).toEqual(['Allow once', 'Decline']);
   expect(composer().disabled).toBe(true);
 });
 
@@ -284,6 +333,38 @@ describe('Project chat', () => {
     expect(line()).toBe('');
   });
 
+  it('unfolds what the desktop lists as threads, and leads to a task the phone knows', async () => {
+    control.wait({
+      threads: {
+        needYou: 1,
+        others: '1 proposed',
+        groups: [
+          {
+            name: 'Needs you',
+            threads: [
+              { taskId: 't2', name: 'Other chat', line: 'Run npm test?' },
+              { taskId: 'gone', name: 'Gone', line: 'Closed meanwhile' },
+            ],
+          },
+          { name: 'Proposed', threads: [{ name: 'Docs', line: 'Write the guide' }] },
+        ],
+      },
+    });
+    await open();
+    const count = container.querySelector<HTMLButtonElement>('.mobile-thread-count');
+    expect(count?.querySelector('span')?.textContent).toBe('1 needs you · 1 proposed');
+    expect(container.querySelector('.mobile-thread-list')).toBeNull();
+    count?.click();
+    expect(count?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('.mobile-thread-list')?.textContent).toContain(
+      'Write the guide',
+    );
+    const links = container.querySelectorAll<HTMLButtonElement>('button.mobile-thread');
+    expect(links).toHaveLength(1);
+    links[0]?.click();
+    expect(openTask).toHaveBeenCalledExactlyOnceWith('t2');
+  });
+
   it('shows a message on its way in the conversation', async () => {
     await open();
     await say('Add a dark theme');
@@ -345,7 +426,12 @@ describe('Project chat', () => {
   });
 
   it('invites to plan rather than to describe a change', async () => {
+    const empty = () => container.querySelector('.chat-empty')?.textContent;
     await open({ ...frame, items: [] });
-    expect(container.querySelector('.chat-empty')?.textContent).toContain('What’s next for Acme?');
+    expect(empty()).toContain('What’s next for Acme?');
+    dispose();
+    control.viewOnly = true;
+    await open({ ...frame, items: [] });
+    expect(empty()).toContain('No messages yet');
   });
 });

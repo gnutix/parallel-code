@@ -46,6 +46,13 @@ const agent: Required<RemoteAgent> = {
   projectChat: 'project-1',
   waiting: 2,
   waitReason: 'Project chat is working.',
+  threads: {
+    needYou: 1,
+    others: '1 working',
+    groups: [
+      { name: 'Needs you', threads: [{ taskId: 'task-2', name: 'Docs', line: 'Ship it?' }] },
+    ],
+  },
 };
 
 const model: Required<ChatModel> = {
@@ -65,6 +72,7 @@ const approval: Required<ChatRequest> = {
   text: 'Run npm test',
   action: 'Run command',
   details: 'Bash {"command":"npm test"}',
+  partial: true,
   diffs: [{ path: 'src/app.ts', diff: '-a\n+b', added: 1, removed: 1 }],
   questions: [
     {

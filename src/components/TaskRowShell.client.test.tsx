@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { reconcile } from 'solid-js/store';
 import { render } from 'solid-js/web';
-import { TaskRowShell } from './Sidebar';
+import { TaskRowShell } from './SidebarTaskRows';
 import { store, setStore } from '../store/core';
 import { bringTaskToFront, isTaskBackgrounded } from '../store/background-tasks';
 import { invoke } from '../lib/ipc';
+import { IPC } from '../../electron/ipc/channels';
 import { removePrChecks, setPrChecks } from '../store/pr-checks-state';
 import type { Task } from '../store/types';
 
@@ -30,7 +31,9 @@ const onClick = vi.fn();
 const onListKeyDown = vi.fn();
 
 beforeEach(() => {
-  vi.mocked(invoke).mockResolvedValue(undefined);
+  vi.mocked(invoke).mockImplementation(async (channel) =>
+    channel === IPC.GetNestedWork ? [] : undefined,
+  );
   onClick.mockClear();
   onListKeyDown.mockClear();
   bringTaskToFront('one');
@@ -42,14 +45,7 @@ beforeEach(() => {
     () => (
       // Stands in for the sidebar's task list, which handles Enter for the focused row.
       <div onKeyDown={onListKeyDown}>
-        <TaskRowShell
-          taskId="one"
-          class="task-item"
-          onClick={onClick}
-          fontSize="13px"
-          cursor="pointer"
-          opacity="1"
-        >
+        <TaskRowShell taskId="one" class="task-item" onClick={onClick}>
           one
         </TaskRowShell>
       </div>

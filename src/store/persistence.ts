@@ -136,13 +136,14 @@ import type {
 import type { AgentDef } from '../ipc/types';
 import { inferDockerSource } from '../lib/docker';
 import { dockerSubTaskFields } from './docker-task';
+import { holdsForeignCode } from './task-prs';
 import { DEFAULT_TERMINAL_FONT } from '../lib/fonts';
-import { defaultPresetForTone, isLookPreset } from '../lib/look';
+import { DEFAULT_INACTIVE_COLUMN_OPACITY, defaultPresetForTone, isLookPreset } from '../lib/look';
 import { validateCustomTheme, parseThemeCss, themeToCss } from '../lib/custom-theme';
 import type { CustomTheme } from '../lib/custom-theme';
 import { syncTerminalCounter } from './terminals';
 import { restoreVisualizations } from './visualizations';
-import { showNotification, NOTIFICATION_ERROR_MS } from './notification';
+import { showNotification } from './notification';
 import { errMessage, warn as logWarn } from '../lib/log';
 import { canvasTabKey } from '../lib/canvas-tabs';
 import { restoreReviewModel } from '../lib/task-review';
@@ -532,8 +533,10 @@ function toPersistedTask(task: Task, agentDefs: AgentDef[], collapsed?: boolean)
     gitIsolation: task.gitIsolation,
     baseBranch: task.baseBranch,
     externalWorktree: task.externalWorktree,
+    keptAfterMerge: task.keptAfterMerge,
     skipPermissions: task.skipPermissions,
     extraFolders: task.extraFolders,
+    codexAutoReview: task.codexAutoReview,
     dockerMode: task.dockerMode,
     dockerSource: task.dockerSource,
     dockerImage: task.dockerImage,
@@ -541,6 +544,7 @@ function toPersistedTask(task: Task, agentDefs: AgentDef[], collapsed?: boolean)
     claudeAccount: task.claudeAccount,
     claudeAccountMoved: task.claudeAccountMoved,
     githubUrl: task.githubUrl,
+    foreignCode: task.foreignCode,
     prUrl: task.prUrl,
     cloudSessionId: task.cloudSessionId,
     superProductivity: task.superProductivity,
@@ -652,6 +656,7 @@ export async function saveState(): Promise<void> {
     tasks: {},
     activeTaskId: store.activeTaskId,
     sidebarVisible: store.sidebarVisible,
+    sidebarInNarrowWindow: store.sidebarInNarrowWindow,
     panelUserSize: { ...store.panelUserSize },
     panelUserSizeMigratedV2: true,
     globalScale: store.globalScale,
@@ -683,15 +688,16 @@ export async function saveState(): Promise<void> {
     // Restore adds the Links card when this is missing, so every save after it says it was.
     linksCardAdded: true,
     reviewGuidance: store.reviewGuidance.trim() || undefined,
-    showSidebarTips: store.showSidebarTips,
     showSidebarProgress: store.showSidebarProgress,
     showUsageAsUsed: store.showUsageAsUsed || undefined,
     sidebarNeedsInputFirst: store.sidebarNeedsInputFirst,
-    projectsCollapsed: store.projectsCollapsed,
-    workspaceToolsCollapsed: store.workspaceToolsCollapsed,
+    documentsCollapsed: store.documentsCollapsed,
+    sidebarHidesIdleProjects: store.sidebarHidesIdleProjects || undefined,
     desktopNotificationsEnabled: store.desktopNotificationsEnabled,
     keepCommitTimes: store.keepCommitTimes,
     inactiveColumnOpacity: store.inactiveColumnOpacity,
+    // Restore raises a 60% saved without this, so every save after it says it did.
+    inactiveColumnOpacityRaised: true,
     editorCommand: store.editorCommand || undefined,
     dockerImage: store.dockerImage !== 'parallel-code-agent:latest' ? store.dockerImage : undefined,
     askCodeProvider: store.askCodeProvider !== 'claude' ? store.askCodeProvider : undefined,
@@ -730,6 +736,7 @@ export async function saveState(): Promise<void> {
         : undefined,
     activeVisualizationId: store.activeVisualizationId ?? undefined,
     focusMode: store.focusMode || undefined,
+    tilesEnabled: store.tilesChosen ? store.tilesEnabled : undefined,
     boardView: store.boardView || undefined,
     boardSidePanelLeft: store.boardSidePanelLeft || undefined,
     verboseLogging: store.verboseLogging || undefined,
@@ -828,9 +835,7 @@ function notifySaveFailure(err: unknown): void {
   const now = Date.now();
   if (now - lastSaveFailureNotifiedAt < SAVE_FAILURE_NOTIFY_INTERVAL_MS) return;
   lastSaveFailureNotifiedAt = now;
-  showNotification(`Couldn't save app state: ${errMessage(err)}`, {
-    durationMs: NOTIFICATION_ERROR_MS,
-  });
+  showNotification(`Couldn't save app state: ${errMessage(err)}`, { tone: 'error' });
 }
 
 /** 20_000 px is ~10× the largest plausible monitor axis and big enough to let
@@ -915,6 +920,7 @@ interface LegacyPersistedState {
   activeTaskId: string | null;
   sidebarVisible: boolean;
   // Fields that may be present in newer state files (validated at runtime)
+  sidebarInNarrowWindow?: unknown;
   panelUserSize?: unknown;
   panelUserSizeMigratedV2?: unknown;
   /** Legacy field name — accepted on load as pins, never written on save. */
@@ -947,15 +953,15 @@ interface LegacyPersistedState {
   cardsOfferPending?: unknown;
   linksCardAdded?: unknown;
   reviewGuidance?: unknown;
-  showSidebarTips?: unknown;
   showSidebarProgress?: unknown;
   showUsageAsUsed?: unknown;
   sidebarNeedsInputFirst?: unknown;
-  projectsCollapsed?: unknown;
-  workspaceToolsCollapsed?: unknown;
+  documentsCollapsed?: unknown;
+  sidebarHidesIdleProjects?: unknown;
   desktopNotificationsEnabled?: unknown;
   keepCommitTimes?: unknown;
   inactiveColumnOpacity?: unknown;
+  inactiveColumnOpacityRaised?: unknown;
   editorCommand?: unknown;
   dockerImage?: unknown;
   askCodeProvider?: unknown;
@@ -980,6 +986,7 @@ interface LegacyPersistedState {
   visualizations?: unknown;
   activeVisualizationId?: unknown;
   focusMode?: unknown;
+  tilesEnabled?: unknown;
   boardView?: unknown;
   boardSidePanelLeft?: unknown;
   verboseLogging?: unknown;
@@ -1080,6 +1087,8 @@ export async function loadState(): Promise<void> {
       p.coverageReportPath = undefined;
     }
     p.tasksCollapsed = typeof p.tasksCollapsed === 'boolean' ? p.tasksCollapsed : undefined;
+    p.restingTasksShown = p.restingTasksShown === true ? true : undefined;
+    p.favorite = p.favorite === true ? true : undefined;
     p.quickEditSource = typeof p.quickEditSource === 'string' ? p.quickEditSource : undefined;
     p.quickEditTransient = p.quickEditTransient === true ? true : undefined;
     p.quickEditOpenedAt = Number.isFinite(p.quickEditOpenedAt) ? p.quickEditOpenedAt : undefined;
@@ -1121,6 +1130,7 @@ export async function loadState(): Promise<void> {
     p.worktreeResumeScript = sanitizeWorktreeScript(p.worktreeResumeScript);
     p.worktreeIncludes = sanitizeWorktreeIncludes(p.worktreeIncludes);
     p.extraFolders = sanitizeExtraFolders(p.extraFolders);
+    if (!Array.isArray(p.foreignBranches)) p.foreignBranches = undefined;
     p.runCommands = sanitizeRunCommands(p.runCommands);
     // Background evidence builds and the evidence review model are gone; drop
     // their old settings. Check suggestions use the review model instead.
@@ -1174,9 +1184,12 @@ export async function loadState(): Promise<void> {
       enabled: raw.mcpOrchestrationEnabled !== false,
     });
   } catch (error) {
-    showNotification(`Could not restore MCP settings. Restart the app to retry: ${String(error)}`, {
-      durationMs: NOTIFICATION_ERROR_MS,
-    });
+    showNotification(
+      `Could not restore MCP settings. Restart the app to retry: ${errMessage(error)}`,
+      {
+        tone: 'error',
+      },
+    );
     throw error;
   }
   // Off in the main process until acknowledged, so a failure only keeps cross-project reads off.
@@ -1215,6 +1228,7 @@ export async function loadState(): Promise<void> {
     if (coordinator) {
       // Saved before sub-tasks carried their coordinator's container settings.
       if (task.dockerMode !== true) Object.assign(task, dockerSubTaskFields(coordinator));
+      if (holdsForeignCode(coordinator)) task.foreignCode = true;
       continue;
     }
     detachedRestores.push(task.name);
@@ -1261,7 +1275,7 @@ export async function loadState(): Promise<void> {
         ),
       });
     } catch (error) {
-      authorityErrors.set(task.id, String(error));
+      authorityErrors.set(task.id, errMessage(error));
     }
   }
 
@@ -1281,6 +1295,7 @@ export async function loadState(): Promise<void> {
       s.taskOrder = raw.taskOrder;
       s.activeTaskId = raw.activeTaskId;
       s.sidebarVisible = raw.sidebarVisible;
+      s.sidebarInNarrowWindow = raw.sidebarInNarrowWindow === true;
       s.panelUserSize = resolveIncomingPanelUserSize(
         raw.panelUserSize,
         raw.panelSizes,
@@ -1372,16 +1387,14 @@ export async function loadState(): Promise<void> {
       // Its predecessor confidencePrompt was an instruction to the task's agent, so it is not carried over.
       s.reviewGuidance =
         typeof raw.reviewGuidance === 'string' ? raw.reviewGuidance.slice(0, 4_000) : '';
-      s.showSidebarTips = typeof raw.showSidebarTips === 'boolean' ? raw.showSidebarTips : true;
       s.showSidebarProgress =
         typeof raw.showSidebarProgress === 'boolean' ? raw.showSidebarProgress : true;
       s.showUsageAsUsed = raw.showUsageAsUsed === true;
       s.sidebarNeedsInputFirst =
         typeof raw.sidebarNeedsInputFirst === 'boolean' ? raw.sidebarNeedsInputFirst : true;
-      s.projectsCollapsed =
-        typeof raw.projectsCollapsed === 'boolean' ? raw.projectsCollapsed : false;
-      s.workspaceToolsCollapsed =
-        typeof raw.workspaceToolsCollapsed === 'boolean' ? raw.workspaceToolsCollapsed : false;
+      s.documentsCollapsed =
+        typeof raw.documentsCollapsed === 'boolean' ? raw.documentsCollapsed : false;
+      s.sidebarHidesIdleProjects = raw.sidebarHidesIdleProjects === true;
       s.desktopNotificationsEnabled =
         typeof raw.desktopNotificationsEnabled === 'boolean'
           ? raw.desktopNotificationsEnabled
@@ -1394,12 +1407,18 @@ export async function loadState(): Promise<void> {
         rawOpacity >= 0.1 &&
         rawOpacity <= 1.0
           ? Math.round(rawOpacity * 100) / 100
-          : 0.6;
+          : DEFAULT_INACTIVE_COLUMN_OPACITY;
+      // 60% used to be the default and left text too faint to read. It is raised once, as a
+      // saved one was seldom chosen; whoever picks it again keeps it.
+      if (s.inactiveColumnOpacity === 0.6 && raw.inactiveColumnOpacityRaised !== true)
+        s.inactiveColumnOpacity = DEFAULT_INACTIVE_COLUMN_OPACITY;
 
       const rawEditorCommand = raw.editorCommand;
       s.editorCommand = typeof rawEditorCommand === 'string' ? rawEditorCommand.trim() : '';
 
-      s.focusMode = raw.focusMode === true;
+      s.tilesChosen = typeof raw.tilesEnabled === 'boolean';
+      s.tilesEnabled = raw.tilesEnabled !== false;
+      s.focusMode = raw.focusMode === true || !s.tilesEnabled;
       s.boardView = raw.boardView === true;
       s.boardSidePanelLeft = raw.boardSidePanelLeft === true;
 
@@ -1644,8 +1663,10 @@ export async function loadState(): Promise<void> {
           gitIsolation: legacy.gitIsolation ?? (legacy.directMode ? 'direct' : 'worktree'),
           baseBranch: legacy.baseBranch || undefined,
           externalWorktree: pt.externalWorktree,
+          keptAfterMerge: pt.keptAfterMerge === true ? true : undefined,
           skipPermissions: pt.skipPermissions === true,
           extraFolders: sanitizeExtraFolders(pt.extraFolders),
+          codexAutoReview: typeof pt.codexAutoReview === 'boolean' ? pt.codexAutoReview : undefined,
           dockerMode: pt.dockerMode === true ? true : undefined,
           dockerSource:
             pt.dockerMode === true
@@ -1657,6 +1678,7 @@ export async function loadState(): Promise<void> {
           claudeAccount: isClaudeAccountName(pt.claudeAccount) ? pt.claudeAccount : undefined,
           claudeAccountMoved: pt.claudeAccountMoved === true ? true : undefined,
           githubUrl: pt.githubUrl,
+          foreignCode: pt.foreignCode === true ? true : undefined,
           prUrl: pt.prUrl,
           cloudSessionId: isClaudeSessionId(pt.cloudSessionId) ? pt.cloudSessionId : undefined,
           superProductivity: restoreSuperProductivityLink(pt.superProductivity),
@@ -1823,8 +1845,10 @@ export async function loadState(): Promise<void> {
             legacyCollapsed.gitIsolation ?? (legacyCollapsed.directMode ? 'direct' : 'worktree'),
           baseBranch: legacyCollapsed.baseBranch || undefined,
           externalWorktree: pt.externalWorktree,
+          keptAfterMerge: pt.keptAfterMerge === true ? true : undefined,
           skipPermissions: pt.skipPermissions === true,
           extraFolders: sanitizeExtraFolders(pt.extraFolders),
+          codexAutoReview: typeof pt.codexAutoReview === 'boolean' ? pt.codexAutoReview : undefined,
           dockerMode: pt.dockerMode === true ? true : undefined,
           dockerSource:
             pt.dockerMode === true
@@ -1836,6 +1860,7 @@ export async function loadState(): Promise<void> {
           claudeAccount: isClaudeAccountName(pt.claudeAccount) ? pt.claudeAccount : undefined,
           claudeAccountMoved: pt.claudeAccountMoved === true ? true : undefined,
           githubUrl: pt.githubUrl,
+          foreignCode: pt.foreignCode === true ? true : undefined,
           prUrl: pt.prUrl,
           cloudSessionId: isClaudeSessionId(pt.cloudSessionId) ? pt.cloudSessionId : undefined,
           superProductivity: restoreSuperProductivityLink(pt.superProductivity),
@@ -1941,7 +1966,7 @@ export async function loadState(): Promise<void> {
       if (!activeValid) s.activeTaskId = null;
       if (s.focusMode && s.activeTaskId === null) {
         s.activeTaskId = s.taskOrder[0] ?? null;
-        if (s.activeTaskId === null) s.focusMode = false;
+        if (s.activeTaskId === null) s.focusMode = !s.tilesEnabled;
       }
 
       restoredRunningAgentIds.push(...startActiveTaskAgents(s));
@@ -1957,11 +1982,14 @@ export async function loadState(): Promise<void> {
   if (detachedRestores.length > 0) {
     showNotification(
       `Restored ${detachedRestores.join(', ')} as independent tasks because their parent is missing. Work is preserved; child launches are paused.`,
+      { tone: 'error' },
     );
   }
   for (const [taskId, error] of authorityErrors) {
     if (store.tasks[taskId])
-      showNotification(`Delegation unavailable for ${store.tasks[taskId].name}: ${error}`);
+      showNotification(`Delegation unavailable for ${store.tasks[taskId].name}: ${error}`, {
+        tone: 'error',
+      });
   }
 
   // Restored agents are considered running; reflect that immediately in task status dots.
@@ -2004,7 +2032,7 @@ export async function loadState(): Promise<void> {
     logWarn('persistence', 'Kept unreadable mind maps aside', { tasks: unreadableMindMaps });
     showNotification(
       `The saved mind map of ${unreadableMindMaps.join(', ')} could not be read; it is kept on disk but cannot be shown.`,
-      { durationMs: NOTIFICATION_ERROR_MS },
+      { tone: 'error' },
     );
   }
   stateLoaded = true;

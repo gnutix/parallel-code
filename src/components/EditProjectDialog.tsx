@@ -10,12 +10,13 @@ import {
   store,
 } from '../store/store';
 import type { SpProject } from '../../electron/shared/super-productivity';
+import { errMessage } from '../lib/log';
 import { theme } from '../lib/theme';
 import type { Project } from '../store/types';
 import { ImportWorktreesDialog } from './ImportWorktreesDialog';
 import { RemoveProjectConfirm } from './RemoveProjectConfirm';
 import { updateProjectCoordination } from '../store/projects';
-import { isDocumentProject } from '../store/projects';
+import { isDocumentProject, isPlannableProject } from '../store/projects';
 import {
   ProjectCheckbox,
   ProjectField,
@@ -33,18 +34,19 @@ import { ProjectIconField } from './ProjectIconField';
 import { ProjectFolderField } from './ProjectFolderField';
 import { ProjectTaskSection } from './ProjectTaskSection';
 import { ProjectWorktreeSetupSection } from './ProjectWorktreeSetupSection';
+import { ProjectChatSettingsSection } from './ProjectChatSettingsSection';
 import { ProjectVerificationSection } from './ProjectVerificationSection';
 import { createProjectSettingsForm } from './project-settings-form';
 import { DialogTabs, dialogTabId, dialogTabPanelId, type DialogTab } from './DialogTabs';
 
 interface EditProjectDialogProps {
   project: Project | null;
-  /** Opens on the verify command and project checks instead of the name. */
-  focusChecks?: boolean;
+  /** Opens on this tab instead of the name; one the project does not have is ignored. */
+  openOn?: ProjectTab;
   onClose: () => void;
 }
 
-type ProjectTab = 'general' | 'tasks' | 'verification';
+type ProjectTab = 'general' | 'tasks' | 'verification' | 'chat';
 
 export function EditProjectDialog(props: EditProjectDialogProps) {
   const titleId = createUniqueId();
@@ -68,6 +70,7 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
     store.superProductivityPickBlock &&
     !isDocument();
   const showsTaskSettings = () => props.project?.isGitRepo !== false && !isDocument();
+  const showsChat = () => isPlannableProject(props.project?.id ?? null);
   // A document project runs no tasks, so it gets General alone and no tab strip.
   const tabs = (): DialogTab<ProjectTab>[] =>
     isDocument()
@@ -76,7 +79,10 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
           { id: 'general', label: 'General' },
           { id: 'tasks', label: 'Tasks' },
           { id: 'verification', label: 'Verification' },
+          ...(showsChat() ? [{ id: 'chat' as const, label: 'Project chat' }] : []),
         ];
+  const content = () => JSON.stringify([form.content(), spProjectId(), spPickBlock()]);
+  let openedWith = '';
   let nameRef!: HTMLInputElement;
   let verifyRef: HTMLInputElement | undefined;
 
@@ -89,12 +95,13 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
       (p) => {
         if (!p) return;
         form.load(p);
-        const opensChecks = props.focusChecks === true && !isDocumentProject(p);
-        setTab(opensChecks ? 'verification' : 'general');
+        const first = tabs().find((t) => t.id === props.openOn)?.id ?? 'general';
+        setTab(first);
         setSaveError('');
         setConfirmRemove(false);
         setSpProjectId(p.superProductivityProjectId ?? '');
         setSpPickBlock(p.superProductivityPickBlock !== false);
+        openedWith = content();
         setSpProjects(null);
         // Bumped on every opening, so a list still loading from an earlier one is dropped.
         const load = ++spProjectsLoad;
@@ -103,7 +110,10 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
             if (load === spProjectsLoad) setSpProjects(list);
           });
         }
-        requestAnimationFrame(() => (opensChecks && verifyRef ? verifyRef : nameRef)?.focus());
+        requestAnimationFrame(() => {
+          if (first === 'chat') document.getElementById(dialogTabId(tabPrefix, first))?.focus();
+          else (first === 'verification' && verifyRef ? verifyRef : nameRef)?.focus();
+        });
       },
     ),
   );
@@ -136,7 +146,7 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
       if (syncPolicy) await updateProjectCoordination(projectId, peerConsent);
       props.onClose();
     } catch (error) {
-      setSaveError(String(error));
+      setSaveError(errMessage(error));
     } finally {
       setSaving(false);
     }
@@ -172,6 +182,7 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
     <Dialog
       open={props.project !== null}
       onClose={props.onClose}
+      closeOnBackdrop={content() === openedWith}
       width="520px"
       labelledBy={titleId}
       // Fixed height: switching tabs must not resize the dialog under the pointer.
@@ -354,6 +365,12 @@ export function EditProjectDialog(props: EditProjectDialogProps) {
                   verifyRef={(el) => (verifyRef = el)}
                 />
               </TabPanel>
+
+              <Show when={showsChat()}>
+                <TabPanel id="chat">
+                  <ProjectChatSettingsSection projectId={project().id} />
+                </TabPanel>
+              </Show>
             </Show>
 
             {/* The error sits beside Save, where the retry happens. */}

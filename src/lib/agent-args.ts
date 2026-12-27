@@ -10,8 +10,8 @@ import { isHiddenAgentTaskId } from '../documents/task-id';
 import { stripAnsi } from '../../electron/shared/prompt-detect';
 import { extraFolderArgs } from './extra-folders';
 
-function isCodexCommand(command: string): boolean {
-  return command.split('/').pop()?.includes('codex') === true;
+export function isCodexCommand(command: string | undefined): boolean {
+  return command?.split('/').pop()?.includes('codex') === true;
 }
 
 function isAntigravityCommand(command: string): boolean {
@@ -114,6 +114,7 @@ type AgentLaunchTask = Pick<Task, 'skipPermissions' | 'mcpConfigPath' | 'mcpLaun
       | 'id'
       | 'coordinatedBy'
       | 'extraFolders'
+      | 'codexAutoReview'
       | 'agentIds'
       | 'codexChatThreadId'
       | 'codexChatHandoff'
@@ -211,6 +212,9 @@ function launchDef(agentDef: AgentDef, task: AgentLaunchTask): AgentDef {
  * (see session-resume.ts). Without one, resume stays positional ("the most
  * recent session in this directory"); Codex and Claude switch to their pickers
  * only where "latest" is ambiguous: a separate chat or a hidden agent.
+ *
+ * Codex calls `-c` deprecated, but nothing else suits its terminal UI yet:
+ * docs/codex-config-flag.md.
  */
 export function buildTaskAgentArgs(
   configuredDef: AgentDef,
@@ -250,6 +254,10 @@ export function buildTaskAgentArgs(
   return [
     ...ownArgs,
     ...extraFolderArgs(agentDef.command, task.extraFolders),
+    // On resume too: a session keeps the reviewer it had.
+    ...(task.codexAutoReview !== undefined && isCodexCommand(agentDef.command)
+      ? ['-c', `approvals_reviewer="${task.codexAutoReview ? 'auto_review' : 'user'}"`]
+      : []),
     // Resolved, not read straight off the def: a def restored from an older
     // profile or synthesised from a bare command carries no skip args, and
     // reading the field directly downgrades an explicit opt-in to a launch

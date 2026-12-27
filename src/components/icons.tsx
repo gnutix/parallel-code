@@ -296,6 +296,38 @@ export function IdeaIcon(props: IconProps): JSX.Element {
   );
 }
 
+/** A thought bubble: thinking tours, which write an idea out card by card. */
+export function ThinkingIcon(props: IconProps): JSX.Element {
+  return (
+    <SvgIcon {...props}>
+      <path
+        d="M5.25 9.75a2.75 2.75 0 0 1-.7-5.4 3.6 3.6 0 0 1 6.8-.35 2.95 2.95 0 0 1-.6 5.75Z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linejoin="round"
+      />
+      <circle cx="5" cy="12.4" r="1.1" />
+      <circle cx="2.75" cy="14.5" r="0.75" />
+    </SvgIcon>
+  );
+}
+
+/** Rewind: a retro, which looks back at the session. */
+export function RetroIcon(props: IconProps): JSX.Element {
+  return (
+    <SvgIcon {...props}>
+      <path
+        d="M7.5 3.75 2.25 8l5.25 4.25V3.75ZM13.75 3.75 8.5 8l5.25 4.25V3.75Z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linejoin="round"
+      />
+    </SvgIcon>
+  );
+}
+
 export function BookmarkIcon(props: IconProps): JSX.Element {
   return (
     <SvgIcon {...props}>
@@ -547,6 +579,14 @@ export function DownloadIcon(props: IconProps): JSX.Element {
   );
 }
 
+export function StarIcon(props: IconProps): JSX.Element {
+  return (
+    <SvgIcon {...props}>
+      <path d="M8 .75 10.2 5.4l5.05.7-3.68 3.52.9 5.03L8 12.24l-4.47 2.41.9-5.03L.75 6.1l5.05-.7L8 .75Z" />
+    </SvgIcon>
+  );
+}
+
 export function SparkleIcon(props: IconProps): JSX.Element {
   return (
     <SvgIcon {...props}>
@@ -559,6 +599,15 @@ export function EyeIcon(props: IconProps): JSX.Element {
   return (
     <SvgIcon {...props}>
       <path d="M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM1.679 7.932a.12.12 0 0 0 0 .136c.411.622 1.241 1.75 2.366 2.717C5.176 11.758 6.527 12.5 8 12.5c1.473 0 2.825-.742 3.955-1.715 1.124-.967 1.954-2.096 2.366-2.717a.12.12 0 0 0 0-.136c-.412-.621-1.242-1.75-2.366-2.717C10.824 4.242 9.473 3.5 8 3.5c-1.473 0-2.825.742-3.955 1.715-1.124.967-1.954 2.096-2.366 2.717ZM8 10a2 2 0 1 1-.001-3.999A2 2 0 0 1 8 10Z" />
+    </SvgIcon>
+  );
+}
+
+/** A struck-through eye: hide something from view. */
+export function EyeClosedIcon(props: IconProps): JSX.Element {
+  return (
+    <SvgIcon {...props}>
+      <path d="M.143 2.31a.75.75 0 0 1 1.047-.167l14.5 10.5a.75.75 0 1 1-.88 1.214l-2.248-1.628C11.346 13.19 9.792 14 8 14c-1.981 0-3.67-.992-4.933-2.078C1.797 10.832.88 9.577.43 8.9a1.619 1.619 0 0 1 0-1.797c.353-.533.995-1.42 1.868-2.305L.31 3.357A.75.75 0 0 1 .143 2.31Zm1.536 5.622A.12.12 0 0 0 1.657 8c0 .021.006.045.022.068.412.621 1.242 1.75 2.366 2.717C5.175 11.758 6.527 12.5 8 12.5c1.195 0 2.31-.488 3.29-1.191L9.063 9.695A2 2 0 0 1 6.058 7.52L3.529 5.688a14.207 14.207 0 0 0-1.85 2.244ZM8 3.5c-.516 0-1.017.09-1.499.251a.75.75 0 1 1-.473-1.423A6.207 6.207 0 0 1 8 2c1.981 0 3.67.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.11.166-.248.365-.41.587a.75.75 0 1 1-1.21-.887c.148-.201.272-.382.371-.53a.119.119 0 0 0 0-.137c-.412-.621-1.242-1.75-2.366-2.717C10.825 4.242 9.473 3.5 8 3.5Z" />
     </SvgIcon>
   );
 }
@@ -712,6 +761,21 @@ export function TreeChevronIcon(props: IconProps): JSX.Element {
   return (
     <SvgIcon {...props}>
       <path d="M5 3 11 8l-6 5" fill="none" stroke="currentColor" stroke-width="2" />
+    </SvgIcon>
+  );
+}
+
+/** Three shortening lines: narrow a list down. */
+export function FilterIcon(props: IconProps): JSX.Element {
+  return (
+    <SvgIcon {...props}>
+      <path
+        d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+      />
     </SvgIcon>
   );
 }

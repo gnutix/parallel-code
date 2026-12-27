@@ -50,6 +50,7 @@ import {
   isTaskColumnHighlighted,
   scheduleTaskFocus,
 } from '../store/focused-panel';
+import { taskNeedsUser } from '../store/sidebar-attention';
 import { ResizablePanel, type PanelChild } from './ResizablePanel';
 import { CANVAS_DEFAULT_WIDTH, CANVAS_MIN_WIDTH } from '../lib/layout-sizes';
 import type { EditableTextHandle } from './EditableText';
@@ -83,10 +84,12 @@ import { TaskCanvasPanel } from './TaskCanvasPanel';
 import { CardLine, type CardLineHandle } from './cards/CardLine';
 import { revealCard } from './cards/flash';
 import { CardsPane } from './cards/CardsPane';
+import { CrashBoundary } from './CrashBoundary';
 import { PinRow } from './cards/PinRow';
 import { showsInPinRowOn } from '../lib/card-display';
 import { TaskAITerminal } from './TaskAITerminal';
 import { isAgentChat } from '../store/agent-chat';
+import { holdsForeignCode } from '../store/task-prs';
 import { TaskClosingOverlay } from './TaskClosingOverlay';
 import { invoke } from '../lib/ipc';
 import { isWindowVisible } from '../lib/windowVisibility';
@@ -102,7 +105,12 @@ import type { ChangedFile, CommitInfo } from '../ipc/types';
 import type { TranscriptMarks } from '../investigation/transcript';
 import { isLandedTaskState } from '../store/landing';
 import { shouldPollTaskCommits } from './task-commit-polling';
-import { ACTIVE_TASK_SETTLE_MS, createSettledFlag } from '../lib/settled-flag';
+import {
+  ACTIVE_TASK_SETTLE_MS,
+  createHeldFlag,
+  createSettledFlag,
+  NEEDS_USER_HOLD_MS,
+} from '../lib/settled-flag';
 import { devQualityFindingProvider } from './dev-quality-finding-fixture';
 import { createEslintQualityFindingProvider } from '../lib/eslint-quality-findings';
 import { createChangeTour } from '../lib/create-change-tour';
@@ -173,6 +181,7 @@ function TaskPanelBody(props: TaskPanelProps) {
   const autoSendChildUpdates = () => props.task.autoSendChildUpdates ?? props.task.coordinatorMode;
   const eslintQualityFindingProvider = createEslintQualityFindingProvider(
     () => props.task.worktreePath,
+    () => holdsForeignCode(props.task),
   );
   // Git checks wait until the task stays active; UI and focus react at once.
   const isSettledActive = createSettledFlag(() => props.isActive, ACTIVE_TASK_SETTLE_MS);
@@ -185,6 +194,7 @@ function TaskPanelBody(props: TaskPanelProps) {
       single ? undefined : store.taskViewportVisibility[props.task.id],
     );
   }, ACTIVE_TASK_SETTLE_MS);
+  const needsUser = createHeldFlag(() => taskNeedsUser(props.task.id), NEEDS_USER_HOLD_MS);
   const [showCloseConfirm, setShowCloseConfirm] = createSignal(false);
   const [planFullscreen, setPlanFullscreen] = createSignal(false);
 
@@ -242,7 +252,7 @@ function TaskPanelBody(props: TaskPanelProps) {
   // are the only cues that one finished.
   const understanding = createUnderstandingTour({
     onReady: (subject) => showNotification(`Tour ready: ${subject}`),
-    onError: (message) => showNotification(`Tour failed: ${message}`),
+    onError: (message) => showNotification(`Tour failed: ${message}`, { tone: 'error' }),
   });
   const [understandingOpen, setUnderstandingOpen] = createSignal(false);
   // A plan or document is toured on its own page; the cards above keep the
@@ -357,7 +367,7 @@ function TaskPanelBody(props: TaskPanelProps) {
       });
       setUnderstandingOpen(true);
     } catch (error: unknown) {
-      showNotification(`Tour rejected: ${errMessage(error)}`);
+      showNotification(`Tour rejected: ${errMessage(error)}`, { tone: 'error' });
     }
   };
   /**
@@ -464,7 +474,7 @@ function TaskPanelBody(props: TaskPanelProps) {
   const openDocumentTour = (path: string) => {
     if (isTourFilePath(path)) {
       openSavedTour(path).catch((error: unknown) =>
-        showNotification(`Could not open ${path}: ${errMessage(error)}`),
+        showNotification(`Could not open ${path}: ${errMessage(error)}`, { tone: 'error' }),
       );
       return;
     }
@@ -484,7 +494,9 @@ function TaskPanelBody(props: TaskPanelProps) {
         if (untrack(() => props.task.id) !== taskId) return;
         docTour.request({ kind, subject: path, content: snapshot.content });
       })
-      .catch((error: unknown) => showNotification(`Could not read ${path}: ${errMessage(error)}`));
+      .catch((error: unknown) =>
+        showNotification(`Could not read ${path}: ${errMessage(error)}`, { tone: 'error' }),
+      );
   };
   const [editingProjectId, setEditingProjectId] = createSignal<string | null>(null);
   const [editingChecks, setEditingChecks] = createSignal(false);
@@ -826,6 +838,8 @@ function TaskPanelBody(props: TaskPanelProps) {
   // <Show> branch), so when the user crosses the split threshold the DOM is
   // reparented instead of destroyed+recreated. That avoids the expensive
   // xterm.js teardown/reinit and scrollback replay on every layout flip.
+  // The panes beside the terminals each contain their own crash: one that reached
+  // the column would end its shells.
   // The agent's cards sit under its terminal, or above the prompt box of its chat.
   const [cardsPlace, setCardsPlace] = createSignal<HTMLElement>();
   let aiTerminalNode: HTMLDivElement | undefined;
@@ -910,37 +924,43 @@ function TaskPanelBody(props: TaskPanelProps) {
   const reasoningMounted = canvasMounted('reasoning');
   const mindMapEl = createMemo(() =>
     mindMapMounted() ? (
-      <TaskMindMap
-        task={props.task}
-        visible={mindMapActive() && canvasVisible() && (!store.focusMode || props.isActive)}
-        wide={graphPrimary()}
-      />
+      <CrashBoundary name="Mind map">
+        <TaskMindMap
+          task={props.task}
+          visible={mindMapActive() && canvasVisible() && (!store.focusMode || props.isActive)}
+          wide={graphPrimary()}
+        />
+      </CrashBoundary>
     ) : undefined,
   );
   const reasoningGraphEl = createMemo(() =>
     reasoningMounted() ? (
-      <TaskReasoningGraphHost
-        taskId={props.task.id}
-        transcriptMarks={(agentId) => transcriptMarks().get(agentId)}
-        visible={
-          canvasVisible() &&
-          props.task.canvasActiveTab === 'reasoning' &&
-          (!store.focusMode || props.isActive)
-        }
-        wide={graphPrimary()}
-      />
+      <CrashBoundary name="Reasoning graph">
+        <TaskReasoningGraphHost
+          taskId={props.task.id}
+          transcriptMarks={(agentId) => transcriptMarks().get(agentId)}
+          visible={
+            canvasVisible() &&
+            props.task.canvasActiveTab === 'reasoning' &&
+            (!store.focusMode || props.isActive)
+          }
+          wide={graphPrimary()}
+        />
+      </CrashBoundary>
     ) : undefined,
   );
   const canvasEl = (
-    <TaskCanvasPanel
-      task={props.task}
-      agentId={firstAgentId()}
-      isActive={props.isActive}
-      reasoning={reasoningGraphEl()}
-      mindmap={mindMapEl()}
-      understanding={docTour.tour.controller}
-      onTakeTour={openDocumentTour}
-    />
+    <CrashBoundary name="Canvas">
+      <TaskCanvasPanel
+        task={props.task}
+        agentId={firstAgentId()}
+        isActive={props.isActive}
+        reasoning={reasoningGraphEl()}
+        mindmap={mindMapEl()}
+        understanding={docTour.tour.controller}
+        onTakeTour={openDocumentTour}
+      />
+    </CrashBoundary>
   );
   // A task without notes shows only the notes pane's action bar in the side
   // column, and the changed files get the height. Once open the editor stays,
@@ -952,34 +972,38 @@ function TaskPanelBody(props: TaskPanelProps) {
   // Without git the notes are what fills the column; see `rightColChild`.
   const notesCollapsed = () => useSplit() && !isGitUnavailable() && !notesOpen();
   const notesBodyEl = (
-    <TaskNotesBody
-      task={props.task}
-      agentId={firstAgentId()}
-      onPlanFullscreen={() => setPlanFullscreen(true)}
-      understanding={understanding}
-      planTour={docTour.tour.controller}
-      onPlanTour={openPlanTour}
-      onAgentTour={openAgentTour}
-      collapsed={notesCollapsed()}
-      onOpenChange={setNotesOpen}
-    />
+    <CrashBoundary name="Notes">
+      <TaskNotesBody
+        task={props.task}
+        agentId={firstAgentId()}
+        onPlanFullscreen={() => setPlanFullscreen(true)}
+        understanding={understanding}
+        planTour={docTour.tour.controller}
+        onPlanTour={openPlanTour}
+        onAgentTour={openAgentTour}
+        collapsed={notesCollapsed()}
+        onOpenChange={setNotesOpen}
+      />
+    </CrashBoundary>
   );
   const changedFilesEl = (
-    <TaskChangedFilesSection
-      task={props.task}
-      isActive={isSettledActive()}
-      isShown={shouldPollCommits()}
-      commitList={commitList()}
-      selectedCommit={selectedCommit()}
-      onCommitNavigate={setSelectedCommit}
-      onDiffFileClick={openChangedFile}
-      tour={tour}
-      onTourClick={openOrGenerateTour}
-      tourDisabled={changedFileCount() === 0}
-      onFilesChange={setChangedFiles}
-      onUnderstandClick={(file) => openFileTour(file.path)}
-      understanding={understanding}
-    />
+    <CrashBoundary name="Changed files">
+      <TaskChangedFilesSection
+        task={props.task}
+        isActive={isSettledActive()}
+        isShown={shouldPollCommits()}
+        commitList={commitList()}
+        selectedCommit={selectedCommit()}
+        onCommitNavigate={setSelectedCommit}
+        onDiffFileClick={openChangedFile}
+        tour={tour}
+        onTourClick={openOrGenerateTour}
+        tourDisabled={changedFileCount() === 0}
+        onFilesChange={setChangedFiles}
+        onUnderstandClick={(file) => openFileTour(file.path)}
+        understanding={understanding}
+      />
+    </CrashBoundary>
   );
   // Prompt wrapper carries its own intrinsic height so the flex-first panel
   // tree sizes it to 72 px by default and lets a user-drag pin override.
@@ -1089,7 +1113,11 @@ function TaskPanelBody(props: TaskPanelProps) {
         ? CARDS_PANEL_AUTO_MAX_WITH_SHELLS
         : CARDS_PANEL_AUTO_MAX;
     },
-    content: () => <CardsPane task={props.task} linkPlaces={cardLinkPlaces} />,
+    content: () => (
+      <CrashBoundary name="Cards">
+        <CardsPane task={props.task} linkPlaces={cardLinkPlaces} />
+      </CrashBoundary>
+    ),
   };
 
   // Stack-mode row containing notes (absorbs horizontally) and changed files.
@@ -1272,6 +1300,7 @@ function TaskPanelBody(props: TaskPanelProps) {
       classList={{
         active: isTaskColumnHighlighted(props.task.id) && !isSoloTaskColumn(),
         solo: isSoloTaskColumn(),
+        'needs-user': needsUser(),
         'focus-mode': store.focusMode,
       }}
       style={{
@@ -1412,7 +1441,7 @@ function TaskPanelBody(props: TaskPanelProps) {
             <Show
               when={!!props.task.stagedNotification && !props.task.stagedNotification.userEdited}
             >
-              <span style={{ color: theme.accent, 'font-size': '11px', 'flex-shrink': '0' }}>
+              <span style={{ color: theme.accentLabel, 'font-size': '11px', 'flex-shrink': '0' }}>
                 {stagedCountdown()}
               </span>
             </Show>
@@ -1532,7 +1561,9 @@ function TaskPanelBody(props: TaskPanelProps) {
               if (!keepOpen) setFinishAction(null);
             }
             // A failed push keeps the dialog open so its error stays readable.
-            if (wasHidden) showNotification(success ? 'Push completed' : 'Push failed');
+            if (!wasHidden) return;
+            if (success) showNotification('Push completed');
+            else showNotification('Push failed', { tone: 'error' });
           }}
           onDiffFileClick={(file) => {
             // Finish reviews the cumulative change, regardless of the last browsed commit.
@@ -1589,14 +1620,15 @@ function TaskPanelBody(props: TaskPanelProps) {
           findingProvider={
             devQualityFindingProvider ??
             // Linting runs the worktree's ESLint and its config on the host. A Docker
-            // task's agent writes both, so like its checks this never runs unasked.
+            // task's agent writes both, so like its checks this never runs unasked. For
+            // code from outside the provider itself waits for a click.
             (runsInDocker(props.task) ? undefined : eslintQualityFindingProvider)
           }
         />
       </Show>
       <EditProjectDialog
         project={editingProject()}
-        focusChecks={editingChecks()}
+        openOn={editingChecks() ? 'verification' : undefined}
         onClose={() => {
           setEditingProjectId(null);
           setEditingChecks(false);

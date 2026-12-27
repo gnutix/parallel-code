@@ -557,7 +557,7 @@ describe('CardSlot links', () => {
     expect(link('docs/gone.md')?.closest('li')?.hasAttribute('data-missing')).toBe(true);
   });
 
-  it('stays plain text where the card has no task, as in the settings preview', () => {
+  it('stays plain text where the card has no task, as in the card editor', () => {
     dispose = render(
       () => linkItems([{ text: 'https://example.com' }, { text: 'src/a.ts', file: 'src/a.ts' }]),
       document.body,
@@ -630,5 +630,27 @@ describe('CardSlot status rows', () => {
       document.body,
     );
     expect(document.body.querySelector('li .slot-mark .status-glyph-spinner')).not.toBeNull();
+  });
+
+  it('puts a question mark only before what is not known', () => {
+    dispose = render(
+      () => (
+        <CardSlot
+          slot={{ id: 'status', type: 'status', label: 'Status' }}
+          value={{
+            type: 'status',
+            rows: [
+              { state: 'info', text: 'Uncommitted changes' },
+              { state: 'unknown', text: 'Could not check for conflicts with main' },
+            ],
+          }}
+        />
+      ),
+      document.body,
+    );
+    expect([...document.querySelectorAll('li')].map((row) => row.textContent)).toEqual([
+      '·Uncommitted changes',
+      '?Could not check for conflicts with main',
+    ]);
   });
 });

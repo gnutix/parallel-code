@@ -8,6 +8,7 @@ import {
   onAgentChatsChanged,
   releaseChat,
   startAgentChat,
+  startedAgentChat,
   stopAgentChat,
   stopAllAgentChats,
 } from './sessions.js';
@@ -15,10 +16,19 @@ import {
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn((): { pid?: number; once?: () => void } => ({ pid: undefined })),
   start: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  deprecatesConfigFlag: vi.fn(async (_command: string, _cwd: string) => false),
+}));
+vi.mock('../ipc/codex-cli-flags.js', () => ({
+  codexServerDeprecatesConfigFlag: mocks.deprecatesConfigFlag,
 }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
+}));
+// The pids of the spawn mock are made up: lowering one would lower a process of the user's.
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  setPriority: vi.fn(),
 }));
 vi.mock('../ipc/codex-chat.js', () => ({
   CodexChat: class {
@@ -56,12 +66,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('starts Codex with the task’s extra folders', async () => {
-  await startAgentChat({ ...opts, threadId: 'saved', extraFolders: ['/code/api'] }, () => {});
+it('starts Codex with the task’s extra folders and choice of reviewer', async () => {
+  const task = { threadId: 'saved', extraFolders: ['/code/api'], autoReview: true };
+  await startAgentChat({ ...opts, ...task }, () => {});
   expect(mocks.start).toHaveBeenCalledExactlyOnceWith('/worktree', 'saved', undefined, {
     model: undefined,
     effort: undefined,
     extraFolders: ['/code/api'],
+    autoReview: true,
   });
 });
 
@@ -88,6 +100,69 @@ it('shares startup, passes canvas configuration, and releases it on handoff', as
   expect(dispose).toHaveBeenCalledOnce();
   stopAgentChat('agent');
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+const mcpServers = { 'parallel-code': { command: 'node', args: ['server.cjs'], env: {} } };
+
+it.each([
+  ['on the command line', false, ['--config', 'canvas'], undefined],
+  ['with its conversation, once Codex deprecates the flag', true, [], mcpServers],
+])('gives a Codex chat the app’s tools %s', async (_, deprecated, configArgs, withConversation) => {
+  mocks.deprecatesConfigFlag.mockResolvedValueOnce(deprecated);
+  const resources = { args: ['--config', 'canvas'], mcpServers, dispose: () => {} };
+  const started = await startAgentChat(
+    opts,
+    () => {},
+    async () => resources,
+  );
+  expect(started).toEqual({ canvasTools: true });
+  expect(mocks.deprecatesConfigFlag).toHaveBeenCalledExactlyOnceWith('codex', '/worktree');
+  expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+    'codex',
+    ['app-server', ...configArgs],
+    expect.anything(),
+  );
+  expect(mocks.start.mock.calls[0][3]).toMatchObject({ mcpServers: withConversation });
+});
+
+it('starts nothing if the task closes while Codex is asked about the flag', async () => {
+  let answer = (_deprecated: boolean) => {};
+  mocks.deprecatesConfigFlag.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const dispose = vi.fn();
+  const starting = startAgentChat(
+    opts,
+    () => {},
+    async () => ({ args: [], mcpServers, dispose }),
+  );
+  const rejected = expect(starting).rejects.toThrow('cancelled');
+  await vi.waitFor(() => expect(mocks.deprecatesConfigFlag).toHaveBeenCalled());
+  stopAgentChat('agent');
+  answer(true);
+  await rejected;
+  expect(mocks.spawn).not.toHaveBeenCalled();
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('finds a chat still being prepared once it has started, and none if that fails', async () => {
+  let prepared = () => {};
+  const prepare = () =>
+    new Promise<undefined>((resolve) => {
+      prepared = () => resolve(undefined);
+    });
+  const starting = startAgentChat(opts, () => {}, prepare);
+  const started = startedAgentChat('agent');
+  prepared();
+  await starting;
+  expect(await started).toBe(getAgentChat('agent'));
+  stopAgentChat('agent');
+  expect(await startedAgentChat('agent')).toBeUndefined();
+
+  const failing = startAgentChat(opts, () => {}, prepare);
+  const missing = startedAgentChat('agent');
+  mocks.start.mockRejectedValueOnce(new Error('No Codex'));
+  prepared();
+  await expect(failing).rejects.toThrow('No Codex');
+  expect(await missing).toBeUndefined();
 });
 
 it('cancels startup and revokes resources if the task closes during canvas setup', async () => {

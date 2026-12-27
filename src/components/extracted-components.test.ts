@@ -6,7 +6,7 @@ import { setStore } from '../store/core';
 import { CheckboxOption, InlineBanner } from './NewTaskOptions';
 import { SettingsCheckboxRow } from './settings/settings-ui';
 import { PresetThemeCard } from './settings/ThemeCards';
-import { TaskRowShell } from './Sidebar';
+import { TaskRowShell } from './SidebarTaskRows';
 
 function renderRowShell(taskId: string): string {
   return renderToString(() =>
@@ -14,9 +14,6 @@ function renderRowShell(taskId: string): string {
       taskId,
       class: 'task-item',
       onClick: vi.fn(),
-      fontSize: '13px',
-      cursor: 'pointer',
-      opacity: '1',
       children: 'Task Alpha',
     }),
   );
@@ -111,22 +108,17 @@ describe('extracted component helpers', () => {
         taskId: 'task-1',
         class: 'task-item',
         taskIndex: 2,
-        sidebarTaskId: 'task-1',
-        role: 'button',
         tabIndex: 0,
         title: 'Open task',
         onClick: vi.fn(),
-        fontSize: '13px',
-        cursor: 'pointer',
-        opacity: '1',
         children: 'Task Alpha',
       }),
     );
 
-    expect(html).toContain('class="task-item"');
+    expect(html).toContain('class="task-item sidebar-task"');
     expect(html).toContain('role="button"');
     expect(html).toContain('data-task-index="2"');
-    expect(html).toContain('data-sidebar-task-id="task-1"');
+    expect(html).toContain('id="sidebar-task-task-1"');
     expect(html).toContain('data-attention="idle"');
     expect(html).not.toContain('aria-current');
     expect(html).toContain('Task Alpha');

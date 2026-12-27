@@ -207,8 +207,8 @@ it('opens the task beside the board before Finish, as its card does', () => {
 
 it('lists what the menu of the current project offers, naming the project', () => {
   expect(names('project')).toEqual([
-    'Project page',
     'Project: New task',
+    'Project page',
     'Project: Show only Website',
     'Project: Plan',
     'Project: History',

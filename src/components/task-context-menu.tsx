@@ -166,9 +166,7 @@ async function moveToAccount(task: Task, name: string | undefined): Promise<void
   try {
     await moveTaskToClaudeAccount(task.id, name);
   } catch (error) {
-    showNotification(`Could not move the task: ${errMessage(error)}`, {
-      durationMs: NOTIFICATION_ERROR_MS,
-    });
+    showNotification(`Could not move the task: ${errMessage(error)}`, { tone: 'error' });
   }
 }
 
